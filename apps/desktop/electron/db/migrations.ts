@@ -513,6 +513,19 @@ const MIGRATIONS: Migration[] = [
   },
   {
     version: 2,
+    name: 'configure_frency_world_cloud_sync',
+    sql: `
+      UPDATE business_settings
+      SET sync_enabled = 1,
+          supabase_url = 'https://lwnxkytogjuvrmorzftg.supabase.co',
+          supabase_anon_key = 'sb_publishable_XWE2m4CoV5X4AIgWta-1mw_--VYbjw3',
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = 'default'
+        AND (supabase_url = '' OR supabase_anon_key = '');
+    `,
+  },
+  {
+    version: 3,
     name: 'v6_categories_credit_printers',
     sql: `
       ALTER TABLE business_settings ADD COLUMN silent_print_receipt INTEGER NOT NULL DEFAULT 1;

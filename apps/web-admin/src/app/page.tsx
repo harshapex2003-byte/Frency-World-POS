@@ -13,6 +13,7 @@ import {
   Shield,
   TrendingUp,
   Users,
+  ShoppingCart,
 } from 'lucide-react';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 
@@ -235,7 +236,18 @@ export default function RemoteAdminDashboardPage() {
         </div>
 
         <div className="flex items-center gap-2 text-xs">
-          <button type="button" onClick={() => void fetchAll()} className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-3 py-1.5 font-semibold">
+          <button
+            type="button"
+            onClick={() => router.push('/pos')}
+            className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-3 py-1.5 font-bold"
+          >
+            <ShoppingCart className="h-3.5 w-3.5" /> Web POS
+          </button>
+          <button
+            type="button"
+            onClick={() => void fetchAll()}
+            className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-3 py-1.5 font-semibold"
+          >
             <RefreshCw className="h-3.5 w-3.5" /> Refresh
           </button>
           <button

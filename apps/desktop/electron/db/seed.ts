@@ -29,6 +29,21 @@ export function seedSystemDefaults(db: LocalDatabase, defaultBackupFolder: strin
     );
   }
 
+  // Frency World production cloud is preconfigured; the publishable key is safe for clients
+  // and all data access remains protected by Supabase Auth + RLS.
+  db.prepare(
+    `UPDATE business_settings
+     SET sync_enabled = 1,
+         supabase_url = CASE WHEN supabase_url = '' THEN ? ELSE supabase_url END,
+         supabase_anon_key = CASE WHEN supabase_anon_key = '' THEN ? ELSE supabase_anon_key END,
+         updated_at = ?
+     WHERE id = 'default'`
+  ).run(
+    'https://lwnxkytogjuvrmorzftg.supabase.co',
+    'sb_publishable_XWE2m4CoV5X4AIgWta-1mw_--VYbjw3',
+    now
+  );
+
   // Default stationery & printing categories (configuration taxonomy, not fake sales)
   const defaultCategories = [
     { id: 'cat-stationery', name: 'Stationery & School Supplies', nameSi: 'ලිපි ද්‍රව්‍ය සහ පාසල් උපකරණ' },
