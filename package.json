@@ -1,0 +1,21 @@
+{
+  "name": "frency-world-hybrid-pos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Frency World Smart POS & ERP Pro — Offline-First Hybrid Desktop POS & Remote Admin System by Harsh Apex Digital Solutions",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:shared": "npm run build --workspace=@frency/shared",
+    "test:shared": "npm run test --workspace=@frency/shared",
+    "dev:desktop": "npm run dev --workspace=@frency/desktop",
+    "build:desktop": "npm run build --workspace=@frency/desktop",
+    "package:win": "npm run package:win --workspace=@frency/desktop",
+    "dev:web": "npm run dev --workspace=@frency/web-admin",
+    "build:web": "npm run build --workspace=@frency/web-admin",
+    "typecheck": "npm run typecheck --workspace=@frency/shared && npm run typecheck --workspace=@frency/desktop && npm run typecheck --workspace=@frency/web-admin",
+    "test": "npm run test --workspace=@frency/shared && npm run test --workspace=@frency/desktop"
+  }
+}

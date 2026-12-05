@@ -1,0 +1,17 @@
+# PROGRESS.md — Implementation Progress
+
+## Status Legend
+- `[ ]` Pending
+- `[/]` In Progress
+- `[x]` Completed & Verified
+
+## Phases
+- [x] **Context & Governance**: `AGENTS.md`, `PROJECT_SPEC.md`, `ARCHITECTURE.md`, `PROGRESS.md` created.
+- [x] **Phase 0 — Workspace & Shared Core (`packages/shared`)**: Monorepo setup, types, LKR integer minor-unit math, billing engine, RBAC matrix, i18n (EN/SI), thermal 58mm/80mm & A4 invoice & barcode label builders, Zod schemas, 5/5 unit tests passing.
+- [x] **Phase 1 — Desktop Shell, SQLite, Auth & Cashier POS (`apps/desktop`)**: SQLite WAL (`node:sqlite`) + 34-table schema migrations, scrypt password/PIN hashing, setup wizard, login, Cashier POS with F2-F10 shortcuts, hold/resume, draft autosave & recovery.
+- [x] **Phase 2 — Inventory, Barcode Scanning, Labels, Discounts & Stock Counting**: Product/variant/category/brand/service CRUD, CSV/Excel import/export, HID barcode scanning, offline barcode label generator & PDF, discount limits & Supervisor/Admin PIN override, physical stock count sessions.
+- [x] **Phase 3 — 58mm/80mm Thermal Printing & A4 PDF Invoices**: Windows printer enumeration, thermal 58mm/80mm preview/print + ESC/POS TCP + cash drawer kick + print failure recovery, offline A4 multi-page PDF invoice + OS open/share, Hardware Settings page.
+- [x] **Phase 4 — Dashboards, Cash Register, Customers/Suppliers, Reports & Audit**: Admin Dashboard, Supervisor Dashboard, Cash Register & Expenses, Customers & Suppliers, Sales History & Returns, 12 report types (CSV/Excel/A4 Print), Users & Permissions, Settings.
+- [x] **Phase 5 — Backup, Power-Failure Recovery & Data Protection**: WAL-safe `node:sqlite` online `backup()`, daily scheduler + missed-backup catchup, USB copy, optional AES-256-GCM encryption, SHA-256 integrity verification, Admin restore with pre-restore safety backup.
+- [x] **Phase 6 — Supabase Sync & 24/7 Remote Online Admin Dashboard**: `supabase/migrations/001_initial_schema.sql` with RLS & Realtime, Desktop sync outbox worker with exponential backoff, `apps/web-admin` Next.js 15 mobile-first Admin Dashboard with 2FA TOTP MFA & Shop PC online/offline banner.
+- [x] **Phase 7 — Verification, Packaging & Git**: TypeScript typecheck (all 3 workspaces), unit & SQLite integration tests passing, Next.js production build passing, Windows x64 EXE installer build & GitHub push.

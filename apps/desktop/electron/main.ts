@@ -1,0 +1,556 @@
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import * as XLSX from 'xlsx';
+import {
+  LoginSchema,
+  ProductUpsertSchema,
+  SaleCommitSchema,
+  SetupWizardSchema,
+  type Permission,
+} from '@frency/shared';
+import { LocalDatabase } from './db/sqliteAdapter';
+import { runMigrations } from './db/migrations';
+import { seedSystemDefaults } from './db/seed';
+import { AuthService } from './services/authService';
+import { BillingService } from './services/billingService';
+import { InventoryService } from './services/inventoryService';
+import { OperationsService } from './services/operationsService';
+import { PrinterService } from './services/printerService';
+import { BackupService } from './services/backupService';
+import { SyncService } from './services/syncService';
+
+let mainWindow: BrowserWindow | null = null;
+let db: LocalDatabase;
+let authService: AuthService;
+let billingService: BillingService;
+let inventoryService: InventoryService;
+let operationsService: OperationsService;
+let printerService: PrinterService;
+let backupService: BackupService;
+let syncService: SyncService;
+let dbIntegrityResult: { ok: boolean; message: string } = { ok: true, message: 'ok' };
+
+function initializeBackend() {
+  const userDataDir = app.getPath('userData');
+  const dbPath = path.join(userDataDir, 'data', 'frency-world.db');
+  const defaultBackupDir = path.join(userDataDir, 'backups');
+  const pdfDir = path.join(userDataDir, 'documents');
+
+  db = new LocalDatabase(dbPath);
+  dbIntegrityResult = db.checkIntegrity();
+  runMigrations(db);
+  seedSystemDefaults(db, defaultBackupDir);
+
+  authService = new AuthService(db);
+  billingService = new BillingService(db);
+  inventoryService = new InventoryService(db);
+  operationsService = new OperationsService(db);
+  printerService = new PrinterService(db, pdfDir);
+  syncService = new SyncService(db, app.getVersion());
+  backupService = new BackupService(db, defaultBackupDir, async () => {
+    initializeBackend();
+  });
+
+  backupService.startScheduler();
+  syncService.start();
+}
+
+function createMainWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1366,
+    height: 820,
+    minWidth: 1024,
+    minHeight: 700,
+    title: 'Frency World Smart POS & ERP Pro',
+    icon: path.join(__dirname, '../build/icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.maximize();
+
+  if (process.env.VITE_DEV_SERVER_URL || !app.isPackaged) {
+    const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
+    mainWindow.loadURL(devUrl).catch(() => {
+      mainWindow?.loadFile(path.join(__dirname, '../dist/index.html'));
+    });
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  }
+}
+
+function registerIpcHandlers() {
+  ipcMain.handle('app:info', () => ({
+    version: app.getVersion(),
+    userDataPath: app.getPath('userData'),
+    dbPath: db.filePath,
+    integrity: dbIntegrityResult,
+  }));
+
+  // Auth & Setup
+  ipcMain.handle('auth:needsSetup', () => !authService.hasAnyAdmin());
+  ipcMain.handle('auth:completeSetup', (_e, raw) => {
+    const parsed = SetupWizardSchema.parse(raw);
+    return authService.completeSetupWizard(parsed);
+  });
+  ipcMain.handle('auth:login', (_e, raw) => {
+    const parsed = LoginSchema.parse(raw);
+    const settings = operationsService.getSettings();
+    return authService.login(parsed, settings.deviceId);
+  });
+  ipcMain.handle('auth:loginByPin', (_e, pin: string) => {
+    const settings = operationsService.getSettings();
+    return authService.loginByPin(String(pin), settings.deviceId);
+  });
+  ipcMain.handle('auth:logout', (_e, token: string) => {
+    authService.logout(token);
+    return true;
+  });
+  ipcMain.handle('auth:me', (_e, token: string) => authService.getSession(token));
+  ipcMain.handle('auth:verifyApproverPin', (_e, token: string, pin: string, perm: Permission) => {
+    authService.getSession(token);
+    return authService.verifyApproverPin(pin, perm);
+  });
+  ipcMain.handle('auth:listUsers', (_e, token: string) => {
+    authService.requirePermission(token, 'users.manage');
+    return authService.listUsers();
+  });
+  ipcMain.handle('auth:upsertUser', (_e, token: string, payload) => {
+    const session = authService.requirePermission(token, 'users.manage');
+    return authService.upsertUser(session.user, payload);
+  });
+  ipcMain.handle('auth:listLoginHistory', (_e, token: string) => {
+    authService.requirePermission(token, 'audit.view');
+    return authService.listLoginHistory();
+  });
+
+  // Settings
+  ipcMain.handle('settings:get', (_e, token?: string) => {
+    if (token) authService.getSession(token);
+    return operationsService.getSettings();
+  });
+  ipcMain.handle('settings:update', (_e, token: string, patch) => {
+    const session = authService.requirePermission(token, 'settings.manage');
+    return operationsService.updateSettings(session.user, patch);
+  });
+
+  // Inventory & Stock Counting
+  ipcMain.handle('inv:listProducts', (_e, token: string, filters) => {
+    authService.requirePermission(token, 'inventory.view');
+    return inventoryService.listProducts(filters);
+  });
+  ipcMain.handle('inv:findByBarcode', (_e, token: string, barcode: string) => {
+    authService.getSession(token);
+    return inventoryService.findByBarcode(barcode);
+  });
+  ipcMain.handle('inv:generateBarcode', (_e, token: string) => {
+    authService.requirePermission(token, 'inventory.manage');
+    return inventoryService.generateUniqueBarcode();
+  });
+  ipcMain.handle('inv:upsertProduct', (_e, token: string, raw) => {
+    const session = authService.requirePermission(token, 'inventory.manage');
+    const parsed = ProductUpsertSchema.parse(raw);
+    return inventoryService.upsertProduct(session.user, parsed);
+  });
+  ipcMain.handle('inv:adjustStock', (_e, token: string, payload) => {
+    const session = authService.requirePermission(token, 'inventory.adjust');
+    inventoryService.adjustStock(session.user, payload);
+    return true;
+  });
+  ipcMain.handle('inv:receivePurchase', (_e, token: string, payload) => {
+    const session = authService.requirePermission(token, 'inventory.manage');
+    return inventoryService.receivePurchaseStock(session.user, payload);
+  });
+  ipcMain.handle('inv:listCategories', (_e, token: string) => {
+    authService.getSession(token);
+    return inventoryService.listCategories();
+  });
+  ipcMain.handle('inv:upsertCategory', (_e, token: string, name: string, nameSi: string) => {
+    authService.requirePermission(token, 'inventory.manage');
+    inventoryService.upsertCategory(name, nameSi);
+    return inventoryService.listCategories();
+  });
+  ipcMain.handle('inv:listBrands', (_e, token: string) => {
+    authService.getSession(token);
+    return inventoryService.listBrands();
+  });
+  ipcMain.handle('inv:upsertBrand', (_e, token: string, name: string) => {
+    authService.requirePermission(token, 'inventory.manage');
+    inventoryService.upsertBrand(name);
+    return inventoryService.listBrands();
+  });
+  ipcMain.handle('inv:listServices', (_e, token: string) => {
+    authService.getSession(token);
+    return inventoryService.listServices();
+  });
+  ipcMain.handle('inv:upsertService', (_e, token: string, payload) => {
+    authService.requirePermission(token, 'services.manage');
+    inventoryService.upsertService(payload);
+    return inventoryService.listServices();
+  });
+  ipcMain.handle('inv:listMovements', (_e, token: string) => {
+    authService.requirePermission(token, 'inventory.view');
+    return inventoryService.listStockMovements();
+  });
+  ipcMain.handle('inv:importProductsFile', async (_e, token: string) => {
+    const session = authService.requirePermission(token, 'inventory.manage');
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      filters: [{ name: 'Spreadsheets', extensions: ['csv', 'xlsx', 'xls'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return { imported: 0 };
+    const wb = XLSX.readFile(res.filePaths[0]!);
+    const sheet = wb.Sheets[wb.SheetNames[0]!]!;
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
+    let imported = 0;
+    for (const r of rows) {
+      const name = String(r.name || r.Name || '').trim();
+      const sku = String(r.sku || r.SKU || `SKU-${Date.now()}-${imported}`).trim();
+      if (!name) continue;
+      inventoryService.upsertProduct(session.user, {
+        name,
+        nameSi: String(r.nameSi || r.name_si || ''),
+        sku,
+        barcode: String(r.barcode || r.Barcode || ''),
+        categoryId: null,
+        brandId: null,
+        supplierId: null,
+        purchasePriceCents: Math.round(Number(r.purchasePrice || r.purchase_price || 0) * 100),
+        retailPriceCents: Math.round(Number(r.retailPrice || r.retail_price || 0) * 100),
+        wholesalePriceCents: null,
+        stockQty: Number(r.stockQty || r.stock || 0),
+        minStockLevel: Number(r.minStock || 5),
+        unitOfMeasure: String(r.unit || 'pcs'),
+        size: String(r.size || ''),
+        colour: String(r.colour || ''),
+        variantGroup: '',
+        imageDataUrl: null,
+        isFrequentlySold: false,
+        isActive: true,
+      });
+      imported++;
+    }
+    return { imported };
+  });
+  ipcMain.handle('inv:exportProductsFile', async (_e, token: string, format: 'csv' | 'xlsx') => {
+    authService.requirePermission(token, 'inventory.view');
+    const products = inventoryService.listProducts({ includeInactive: true });
+    const exportRows = products.map((p) => ({
+      Name: p.name,
+      Name_Sinhala: p.nameSi,
+      SKU: p.sku,
+      Barcode: p.barcode,
+      Category: p.categoryName || '',
+      Purchase_LKR: (p.purchasePriceCents / 100).toFixed(2),
+      Retail_LKR: (p.retailPriceCents / 100).toFixed(2),
+      Stock: p.stockQty,
+      Min_Stock: p.minStockLevel,
+      Unit: p.unitOfMeasure,
+    }));
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      defaultPath: `frency-products.${format}`,
+      filters: [{ name: format.toUpperCase(), extensions: [format] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    const ws = XLSX.utils.json_to_sheet(exportRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Products');
+    XLSX.writeFile(wb, res.filePath, { bookType: format });
+    return res.filePath;
+  });
+
+  ipcMain.handle('inv:createStockCount', (_e, token: string, scope: 'ALL' | 'CATEGORY', categoryId: string | null, notes: string) => {
+    const session = authService.requirePermission(token, 'inventory.stock_count');
+    return inventoryService.createStockCountSession(session.user, scope, categoryId, notes);
+  });
+  ipcMain.handle('inv:listStockCounts', (_e, token: string) => {
+    authService.requirePermission(token, 'inventory.stock_count');
+    return inventoryService.listStockCountSessions();
+  });
+  ipcMain.handle('inv:getStockCountItems', (_e, token: string, sessionId: string) => {
+    authService.requirePermission(token, 'inventory.stock_count');
+    return inventoryService.getStockCountItems(sessionId);
+  });
+  ipcMain.handle('inv:updateStockCountItem', (_e, token: string, itemId: string, countedQty: number, damagedQty: number, reason: string) => {
+    authService.requirePermission(token, 'inventory.stock_count');
+    inventoryService.updateStockCountItem(itemId, countedQty, damagedQty, reason);
+    return true;
+  });
+  ipcMain.handle('inv:submitStockCount', (_e, token: string, sessionId: string) => {
+    authService.requirePermission(token, 'inventory.stock_count');
+    inventoryService.submitStockCountSession(sessionId);
+    return true;
+  });
+  ipcMain.handle('inv:approveStockCount', (_e, token: string, sessionId: string, approve: boolean) => {
+    const session = authService.requirePermission(token, 'inventory.approve');
+    inventoryService.approveStockCountSession(session.user, sessionId, approve);
+    return true;
+  });
+
+  // POS & Billing
+  ipcMain.handle('pos:commitSale', (_e, token: string, raw) => {
+    const session = authService.requirePermission(token, 'pos.sell');
+    const parsed = SaleCommitSchema.parse(raw);
+    return billingService.commitSale(session.user, parsed);
+  });
+  ipcMain.handle('pos:ensureInvoice', (_e, token: string, saleId: string) => {
+    const session = authService.requirePermission(token, 'pos.invoice.generate');
+    return billingService.ensureInvoiceForSale(session.user, saleId);
+  });
+  ipcMain.handle('pos:processReturn', (_e, token: string, payload) => {
+    const session = authService.requirePermission(token, 'pos.return.process');
+    return billingService.processReturn(session.user, payload);
+  });
+  ipcMain.handle('pos:listSales', (_e, token: string, filters) => {
+    authService.requirePermission(token, 'pos.history.view');
+    return billingService.listSales(filters);
+  });
+  ipcMain.handle('pos:getSale', (_e, token: string, saleId: string) => {
+    authService.requirePermission(token, 'pos.history.view');
+    return billingService.getSaleById(saleId);
+  });
+  ipcMain.handle('pos:saveDraft', (_e, token: string, counterNumber: string, payload) => {
+    const session = authService.getSession(token);
+    billingService.saveDraft(session.user.id, counterNumber, payload);
+    return true;
+  });
+  ipcMain.handle('pos:loadDraft', (_e, token: string, counterNumber: string) => {
+    const session = authService.getSession(token);
+    return billingService.loadDraft(session.user.id, counterNumber);
+  });
+  ipcMain.handle('pos:holdBill', (_e, token: string, customerId: string | null, customerName: string | null, payload) => {
+    const session = authService.requirePermission(token, 'pos.hold_resume');
+    return billingService.holdBill(session.user.id, customerId, customerName, payload);
+  });
+  ipcMain.handle('pos:listHeldBills', (_e, token: string) => {
+    authService.requirePermission(token, 'pos.hold_resume');
+    return billingService.listHeldBills();
+  });
+  ipcMain.handle('pos:deleteHeldBill', (_e, token: string, id: string) => {
+    authService.requirePermission(token, 'pos.hold_resume');
+    billingService.deleteHeldBill(id);
+    return true;
+  });
+
+  // Operations, Shifts, Expenses, Dashboards, Reports
+  ipcMain.handle('ops:listCustomers', (_e, token: string, search?: string) => {
+    authService.getSession(token);
+    return operationsService.listCustomers(search);
+  });
+  ipcMain.handle('ops:upsertCustomer', (_e, token: string, payload) => {
+    authService.requirePermission(token, 'customers.manage');
+    return operationsService.upsertCustomer(payload);
+  });
+  ipcMain.handle('ops:recordCustomerPayment', (_e, token: string, customerId: string, amountCents: number, method: string, ref: string) => {
+    const session = authService.requirePermission(token, 'customers.manage');
+    operationsService.recordCustomerPayment(session.user, customerId, amountCents, method, ref);
+    return true;
+  });
+  ipcMain.handle('ops:listSuppliers', (_e, token: string) => {
+    authService.getSession(token);
+    return operationsService.listSuppliers();
+  });
+  ipcMain.handle('ops:upsertSupplier', (_e, token: string, payload) => {
+    authService.requirePermission(token, 'suppliers.manage');
+    return operationsService.upsertSupplier(payload);
+  });
+  ipcMain.handle('ops:getActiveShift', (_e, token: string) => {
+    const session = authService.getSession(token);
+    return operationsService.getActiveShift(session.user.id);
+  });
+  ipcMain.handle('ops:openShift', (_e, token: string, counterNumber: string, openingCashCents: number) => {
+    const session = authService.requirePermission(token, 'cash.shift');
+    return operationsService.openShift(session.user, counterNumber, openingCashCents);
+  });
+  ipcMain.handle('ops:addCashMovement', (_e, token: string, shiftId: string, type: 'CASH_IN' | 'CASH_OUT', amountCents: number, reason: string) => {
+    const session = authService.requirePermission(token, 'cash.shift');
+    operationsService.addCashMovement(session.user, shiftId, type, amountCents, reason);
+    return true;
+  });
+  ipcMain.handle('ops:closeShift', (_e, token: string, shiftId: string, actualCashCents: number, notes: string) => {
+    const session = authService.requirePermission(token, 'cash.shift');
+    return operationsService.closeShift(session.user, shiftId, actualCashCents, notes);
+  });
+  ipcMain.handle('ops:listShifts', (_e, token: string) => {
+    authService.requirePermission(token, 'cash.shift');
+    return operationsService.listShifts();
+  });
+  ipcMain.handle('ops:addExpense', (_e, token: string, payload) => {
+    const session = authService.requirePermission(token, 'cash.expenses');
+    operationsService.addExpense(session.user, payload);
+    return true;
+  });
+  ipcMain.handle('ops:listExpenses', (_e, token: string) => {
+    authService.requirePermission(token, 'cash.expenses');
+    return operationsService.listExpenses();
+  });
+  ipcMain.handle('ops:getDashboard', (_e, token: string) => {
+    authService.getSession(token);
+    return operationsService.getDashboardMetrics();
+  });
+  ipcMain.handle('ops:runReport', (_e, token: string, reportType: string, fromIso: string, toIso: string) => {
+    authService.requirePermission(token, 'reports.view');
+    return operationsService.runReport(reportType, fromIso, toIso);
+  });
+  ipcMain.handle('ops:exportReport', async (_e, token: string, title: string, rows: Record<string, unknown>[], format: 'csv' | 'xlsx') => {
+    authService.requirePermission(token, 'reports.export');
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      defaultPath: `${title.toLowerCase().replace(/\s+/g, '-')}.${format}`,
+      filters: [{ name: format.toUpperCase(), extensions: [format] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Report');
+    XLSX.writeFile(wb, res.filePath, { bookType: format });
+    return res.filePath;
+  });
+  ipcMain.handle('ops:listAuditLogs', (_e, token: string) => {
+    authService.requirePermission(token, 'audit.view');
+    return operationsService.listAuditLogs();
+  });
+
+  // Hardware & Documents
+  ipcMain.handle('hw:listPrinters', async (_e, token: string) => {
+    authService.getSession(token);
+    if (!mainWindow) return [];
+    return printerService.listWindowsPrinters(mainWindow);
+  });
+  ipcMain.handle('hw:printThermal', async (_e, token: string, saleId: string, options) => {
+    const session = authService.getSession(token);
+    const settings = operationsService.getSettings();
+    const sale = billingService.getSaleById(saleId);
+    return printerService.printThermalReceipt(
+      session.user,
+      { settings, sale, isReprint: options?.isReprint, copyNumber: options?.copyNumber, language: options?.language },
+      {
+        paperSize: options?.paperSize || settings.defaultPaperSize,
+        printerName: options?.printerName ?? settings.defaultReceiptPrinter,
+        copies: options?.copies ?? settings.receiptCopies,
+        silent: options?.silent,
+        openCashDrawer: options?.openCashDrawer ?? (sale.paymentMethod === 'CASH' && settings.openCashDrawerOnCash),
+      }
+    );
+  });
+  ipcMain.handle('hw:generateInvoicePdf', async (_e, token: string, saleId: string, saveAs?: boolean) => {
+    const session = authService.requirePermission(token, 'pos.invoice.generate');
+    const settings = operationsService.getSettings();
+    const sale = billingService.ensureInvoiceForSale(session.user, saleId);
+    let savePath: string | undefined;
+    if (saveAs) {
+      const res = await dialog.showSaveDialog(mainWindow!, {
+        defaultPath: `${sale.invoiceNumber || sale.billNumber}.pdf`,
+        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+      });
+      if (res.canceled || !res.filePath) return null;
+      savePath = res.filePath;
+    }
+    return printerService.generateA4InvoicePdf(session.user, { settings, sale }, savePath);
+  });
+  ipcMain.handle('hw:printA4Invoice', async (_e, token: string, saleId: string) => {
+    const session = authService.requirePermission(token, 'pos.invoice.generate');
+    const settings = operationsService.getSettings();
+    const sale = billingService.ensureInvoiceForSale(session.user, saleId);
+    return printerService.printA4Invoice(session.user, { settings, sale }, settings.defaultA4Printer);
+  });
+  ipcMain.handle('hw:generateLabelsPdf', async (_e, token: string, items, saveAs?: boolean) => {
+    authService.requirePermission(token, 'inventory.labels');
+    const settings = operationsService.getSettings();
+    let savePath: string | undefined;
+    if (saveAs) {
+      const res = await dialog.showSaveDialog(mainWindow!, {
+        defaultPath: `frency-barcode-labels.pdf`,
+        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+      });
+      if (res.canceled || !res.filePath) return null;
+      savePath = res.filePath;
+    }
+    return printerService.generateBarcodeLabelsPdf(
+      items,
+      settings.labelWidthMm,
+      settings.labelHeightMm,
+      settings.businessName,
+      savePath
+    );
+  });
+  ipcMain.handle('hw:openFile', async (_e, token: string, filePath: string) => {
+    authService.getSession(token);
+    if (fs.existsSync(filePath)) {
+      await printerService.openFileInOs(filePath);
+    }
+  });
+  ipcMain.handle('hw:testCashDrawer', async (_e, token: string, tcpUri: string) => {
+    authService.getSession(token);
+    await printerService.openCashDrawerTcp(tcpUri);
+    return true;
+  });
+  ipcMain.handle('hw:pickFolder', async (_e, token: string) => {
+    authService.getSession(token);
+    const res = await dialog.showOpenDialog(mainWindow!, { properties: ['openDirectory'] });
+    return res.canceled ? null : res.filePaths[0] ?? null;
+  });
+
+  // Backup & Restore
+  ipcMain.handle('bak:createNow', (_e, token: string, passphrase?: string) => {
+    const session = authService.requirePermission(token, 'backup.manage');
+    return backupService.createBackup(session.user.fullName, 'MANUAL', { encryptPassphrase: passphrase });
+  });
+  ipcMain.handle('bak:list', (_e, token: string) => {
+    authService.requirePermission(token, 'backup.manage');
+    return backupService.listBackups();
+  });
+  ipcMain.handle('bak:verify', (_e, token: string, filePath: string, checksum?: string) => {
+    authService.requirePermission(token, 'backup.manage');
+    return backupService.verifyBackupFile(filePath, checksum);
+  });
+  ipcMain.handle('bak:restore', async (_e, token: string, filePath?: string, passphrase?: string) => {
+    const session = authService.requirePermission(token, 'backup.manage');
+    let target = filePath;
+    if (!target) {
+      const res = await dialog.showOpenDialog(mainWindow!, {
+        filters: [{ name: 'Frency Backups', extensions: ['db', 'enc'] }],
+        properties: ['openFile'],
+      });
+      if (res.canceled || res.filePaths.length === 0) return false;
+      target = res.filePaths[0]!;
+    }
+    await backupService.restoreFromBackup(session.user, target, passphrase);
+    return true;
+  });
+
+  // Sync
+  ipcMain.handle('sync:status', (_e, token: string) => {
+    authService.getSession(token);
+    return syncService.getStatus();
+  });
+  ipcMain.handle('sync:syncNow', (_e, token: string) => {
+    authService.getSession(token);
+    return syncService.syncNow();
+  });
+  ipcMain.handle('sync:signInCloud', (_e, token: string, email: string, password: string) => {
+    authService.requirePermission(token, 'sync.manage');
+    return syncService.signInCloudOwner(email, password);
+  });
+}
+
+app.whenReady().then(() => {
+  initializeBackend();
+  registerIpcHandlers();
+  createMainWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  backupService?.stopScheduler();
+  syncService?.stop();
+  db?.close();
+  if (process.platform !== 'darwin') app.quit();
+});

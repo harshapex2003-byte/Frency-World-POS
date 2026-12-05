@@ -1,0 +1,182 @@
+import React, { useEffect, useState } from 'react';
+import type { BusinessSettings } from '@frency/shared';
+import { Cloud, RefreshCw, Upload } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+
+export const SettingsPage: React.FC = () => {
+  const { session, settings, syncStatus, refreshSettings, refreshSync, notify } = useApp();
+  const token = session?.token ?? '';
+
+  const [form, setForm] = useState<Partial<BusinessSettings>>({});
+  const [appInfo, setAppInfo] = useState<{ version: string; dbPath: string; integrity: { ok: boolean; message: string } } | null>(null);
+  const [cloudEmail, setCloudEmail] = useState('');
+  const [cloudPassword, setCloudPassword] = useState('');
+
+  useEffect(() => {
+    if (settings) setForm(settings);
+    void window.frencyApi.getAppInfo().then(setAppInfo);
+  }, [settings]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await window.frencyApi.settings.update(token, form);
+    await refreshSettings();
+    notify('success', 'Business and sync settings saved.');
+  };
+
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setForm((prev) => ({ ...prev, logoDataUrl: String(reader.result) }));
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return (
+    <div className="space-y-5 max-w-4xl">
+      <h1 className="text-xl font-extrabold text-[#172554]">Business, Receipt &amp; Cloud Sync Settings</h1>
+
+      <form onSubmit={(e) => void handleSave(e)} className="rounded-xl bg-white border border-slate-200 p-5 space-y-4 text-xs">
+        <h2 className="text-sm font-bold text-[#DB2777]">Shop Identity &amp; Branding</h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label className="font-semibold text-slate-600">Business Name</label>
+            <input value={form.businessName || ''} onChange={(e) => setForm({ ...form, businessName: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+          <div>
+            <label className="font-semibold text-slate-600">Business Category</label>
+            <input value={form.businessCategory || ''} onChange={(e) => setForm({ ...form, businessCategory: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+          <div className="md:col-span-2">
+            <label className="font-semibold text-slate-600">Shop Address</label>
+            <input value={form.address || ''} onChange={(e) => setForm({ ...form, address: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+          <div>
+            <label className="font-semibold text-slate-600">Phone</label>
+            <input value={form.phone || ''} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+          <div>
+            <label className="font-semibold text-slate-600">WhatsApp</label>
+            <input value={form.whatsapp || ''} onChange={(e) => setForm({ ...form, whatsapp: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+          <div>
+            <label className="font-semibold text-slate-600">Business Logo Upload</label>
+            <label className="mt-1 flex items-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-2 cursor-pointer hover:bg-slate-50">
+              <Upload className="h-4 w-4 text-[#DB2777]" />
+              <span>{form.logoDataUrl ? 'Logo Uploaded (Click to replace)' : 'Upload Shop Logo (PNG/JPG)'}</span>
+              <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+            </label>
+          </div>
+          <div>
+            <label className="font-semibold text-slate-600">Counter Number</label>
+            <input value={form.counterNumber || ''} onChange={(e) => setForm({ ...form, counterNumber: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+        </div>
+
+        <h2 className="text-sm font-bold text-[#DB2777] pt-3 border-t border-slate-100">Billing, Discounts &amp; Document Rules</h2>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label className="font-semibold text-slate-600">Cashier Max Discount (%)</label>
+            <input type="number" min="0" max="100" value={form.cashierMaxDiscountPercent ?? 5} onChange={(e) => setForm({ ...form, cashierMaxDiscountPercent: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+          <div>
+            <label className="font-semibold text-slate-600">Receipt Prefix</label>
+            <input value={form.receiptPrefix || 'FW'} onChange={(e) => setForm({ ...form, receiptPrefix: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+          <div>
+            <label className="font-semibold text-slate-600">Invoice Prefix</label>
+            <input value={form.invoicePrefix || 'INV'} onChange={(e) => setForm({ ...form, invoicePrefix: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+          <div className="md:col-span-3">
+            <label className="font-semibold text-slate-600">Receipt Footer Message</label>
+            <input value={form.receiptFooterMessage || ''} onChange={(e) => setForm({ ...form, receiptFooterMessage: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+          <div className="md:col-span-3">
+            <label className="font-semibold text-slate-600">Return Policy</label>
+            <input value={form.returnPolicyText || ''} onChange={(e) => setForm({ ...form, returnPolicyText: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-5">
+          <label className="inline-flex items-center gap-2 font-semibold">
+            <input type="checkbox" checked={Boolean(form.enableCreditSales)} onChange={(e) => setForm({ ...form, enableCreditSales: e.target.checked })} />
+            Enable Credit Sales
+          </label>
+          <label className="inline-flex items-center gap-2 font-semibold">
+            <input type="checkbox" checked={Boolean(form.enableSplitPayments)} onChange={(e) => setForm({ ...form, enableSplitPayments: e.target.checked })} />
+            Enable Split Payments
+          </label>
+        </div>
+
+        <h2 className="text-sm font-bold text-[#DB2777] pt-3 border-t border-slate-100">Supabase Cloud Synchronization</h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <label className="md:col-span-2 inline-flex items-center gap-2 font-semibold">
+            <input type="checkbox" checked={Boolean(form.syncEnabled)} onChange={(e) => setForm({ ...form, syncEnabled: e.target.checked })} />
+            Enable Automatic Cloud Sync to Supabase
+          </label>
+          <div>
+            <label className="font-semibold text-slate-600">Supabase Project URL</label>
+            <input placeholder="https://xxx.supabase.co" value={form.supabaseUrl || ''} onChange={(e) => setForm({ ...form, supabaseUrl: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+          <div>
+            <label className="font-semibold text-slate-600">Supabase Anon Key</label>
+            <input type="password" placeholder="eyJ..." value={form.supabaseAnonKey || ''} onChange={(e) => setForm({ ...form, supabaseAnonKey: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+          </div>
+        </div>
+
+        <button type="submit" className="rounded-lg bg-[#DB2777] px-5 py-2.5 font-bold text-white">Save All Settings</button>
+      </form>
+
+      {/* Cloud Owner Auth & Manual Sync */}
+      <div className="rounded-xl bg-white border border-slate-200 p-5 space-y-3 text-xs">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-[#172554] flex items-center gap-2">
+            <Cloud className="h-4 w-4 text-[#DB2777]" /> Connect Shop PC to Cloud Owner Account
+          </h2>
+          <button
+            type="button"
+            onClick={async () => {
+              await window.frencyApi.sync.syncNow(token);
+              await refreshSync();
+              notify('info', 'Cloud sync cycle completed.');
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-[#172554] px-3 py-1.5 font-bold text-white"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Sync Now ({syncStatus?.pendingCount ?? 0} pending)
+          </button>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+          <input placeholder="Supabase Admin Email" value={cloudEmail} onChange={(e) => setCloudEmail(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2" />
+          <input type="password" placeholder="Supabase Admin Password" value={cloudPassword} onChange={(e) => setCloudPassword(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2" />
+          <button
+            type="button"
+            onClick={async () => {
+              const res = await window.frencyApi.sync.signInCloud(token, cloudEmail, cloudPassword);
+              if (res.ok) {
+                await refreshSync();
+                notify('success', 'Cloud sync authenticated!');
+              } else {
+                notify('error', res.error || 'Cloud sign in failed');
+              }
+            }}
+            className="rounded-lg bg-[#16A34A] py-2 font-bold text-white"
+          >
+            Authenticate Sync Device
+          </button>
+        </div>
+        {syncStatus?.lastError && <p className="text-[#DC2626] font-semibold">Last Sync Error: {syncStatus.lastError}</p>}
+      </div>
+
+      {/* System Diagnostics */}
+      {appInfo && (
+        <div className="rounded-xl bg-slate-100 border border-slate-200 p-4 text-xs text-slate-600 space-y-1">
+          <div><strong>App Version:</strong> v{appInfo.version} (Harsh Apex Digital Solutions)</div>
+          <div><strong>Local SQLite Database:</strong> {appInfo.dbPath}</div>
+          <div><strong>Startup SQLite Integrity Check:</strong> {appInfo.integrity.ok ? 'PASSED (OK)' : appInfo.integrity.message}</div>
+        </div>
+      )}
+    </div>
+  );
+};

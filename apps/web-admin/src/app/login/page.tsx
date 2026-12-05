@@ -1,0 +1,152 @@
+'use client';
+
+import React, { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { ShieldCheck } from 'lucide-react';
+import { getSupabaseBrowserClient } from '@/lib/supabase';
+
+export default function AdminLoginPage() {
+  const router = useRouter();
+  const supabase = getSupabaseBrowserClient();
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [mfaFactorId, setMfaFactorId] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) {
+      setError('Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY) are not configured.');
+      return;
+    }
+    setError('');
+    setBusy(true);
+    try {
+      const { error: signErr } = await supabase.auth.signInWithPassword({ email, password });
+      if (signErr) throw signErr;
+
+      const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aal?.nextLevel === 'aal2' && aal.currentLevel !== 'aal2') {
+        const { data: factors } = await supabase.auth.mfa.listFactors();
+        const totp = factors?.totp?.[0];
+        if (totp) {
+          setMfaFactorId(totp.id);
+          setMfaRequired(true);
+          return;
+        }
+      }
+      router.push('/');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Login failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMfaVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    setError('');
+    setBusy(true);
+    try {
+      const { data: challenge, error: chErr } = await supabase.auth.mfa.challenge({ factorId: mfaFactorId });
+      if (chErr) throw chErr;
+      const { error: verErr } = await supabase.auth.mfa.verify({
+        factorId: mfaFactorId,
+        challengeId: challenge.id,
+        code: mfaCode,
+      });
+      if (verErr) throw verErr;
+      router.push('/');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid 2FA code');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#172554] flex items-center justify-center p-4">
+      <div className="w-full max-w-md rounded-2xl bg-white p-7 shadow-2xl border-t-4 border-[#DB2777]">
+        <div className="flex items-center gap-3 mb-6">
+          <div className="h-11 w-11 rounded-xl bg-[#172554] text-white font-extrabold flex items-center justify-center border-b-4 border-[#DB2777]">
+            FW
+          </div>
+          <div>
+            <h1 className="text-lg font-extrabold text-[#172554]">Frency World Remote Admin</h1>
+            <p className="text-xs text-slate-500">24/7 Cloud Dashboard · Secured with 2FA</p>
+          </div>
+        </div>
+
+        {error && (
+          <div className="mb-4 rounded-lg bg-red-50 border border-red-200 p-3 text-xs font-semibold text-[#DC2626]">
+            {error}
+          </div>
+        )}
+
+        {!mfaRequired ? (
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Admin Email</label>
+              <input
+                required
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Password</label>
+              <input
+                required
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full rounded-xl bg-[#DB2777] py-3 text-sm font-bold text-white hover:bg-[#be185d] disabled:opacity-50"
+            >
+              {busy ? 'Authenticating...' : 'Sign In to Cloud Admin'}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleMfaVerify} className="space-y-4">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#172554]">
+              <ShieldCheck className="h-5 w-5 text-[#16A34A]" />
+              Two-Factor Authentication Required
+            </div>
+            <input
+              required
+              autoFocus
+              maxLength={6}
+              value={mfaCode}
+              onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, ''))}
+              placeholder="6-digit authenticator code"
+              className="w-full rounded-lg border border-slate-300 px-3 py-3 text-center text-xl font-bold tracking-widest"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full rounded-xl bg-[#172554] py-3 text-sm font-bold text-white"
+            >
+              {busy ? 'Verifying...' : 'Verify & Open Dashboard'}
+            </button>
+          </form>
+        )}
+
+        <p className="mt-6 text-center text-[11px] text-slate-400">
+          Harsh Apex Digital Solutions · harshapex.com.lk
+        </p>
+      </div>
+    </div>
+  );
+}

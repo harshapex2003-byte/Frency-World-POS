@@ -1,0 +1,42 @@
+# Frency World Smart POS & ERP Pro
+
+**Developed by Harsh Apex Digital Solutions** (`https://harshapex.com.lk`)  
+**Business**: Frency World — Printing, Graphic Designing, Stationery and School Supplies  
+**Location**: Galle - Udugama Rd, Walahanduwa | **Phone / WhatsApp**: `076 289 2757` / `+94762892757`
+
+## Architecture Overview
+- `packages/shared`: Canonical deterministic LKR minor-unit billing, discounts, RBAC permissions, bilingual (`en` / `si`) dictionary, 58mm/80mm thermal receipt & A4 invoice HTML/ESC-POS generators, barcode label PDF layout, and Zod schemas.
+- `apps/desktop`: Offline-first Windows 10/11 Electron + React + TypeScript + SQLite (WAL mode, `node:sqlite`) POS & ERP application packaged as an x64 NSIS `.exe` installer.
+- `apps/web-admin`: Mobile-first Next.js 15 Remote Online Admin Dashboard with Supabase Auth, 2FA (TOTP MFA), and Supabase Realtime.
+- `supabase/migrations/001_initial_schema.sql`: PostgreSQL tables, indexes, Row Level Security (RLS), and Realtime publication.
+
+## 1. Windows Desktop Installation & First-Run Setup
+1. Run `Frency-World-Smart-POS-Setup-1.0.0-x64.exe` (located in `apps/desktop/release/`).
+2. On first launch, complete the **First-Run Setup Wizard** to configure shop details and create the **Super Admin** account & approval PIN.
+3. Database & backups are stored safely in `%APPDATA%\frency-world-smart-pos\` (preserved across software updates and uninstalls).
+4. **Power Protection**: SQLite runs in WAL mode with atomic transactions and draft autosave recovery. Connect the shop PC and printer to a UPS for physical hardware protection.
+
+## 2. Hardware Setup (Thermal Printers, Scanners, Cash Drawers)
+- **58mm / 80mm Thermal Printers (USB / Bluetooth / Network)**:
+  - For USB & Bluetooth thermal printers: Install the printer's Windows driver, then select it under **Hardware & Printers → Default Thermal Receipt Printer** and pick `58mm` or `80mm`.
+  - For Ethernet/LAN ESC/POS thermal printers: Enter `tcp://<PRINTER_IP>:9100`.
+- **Barcode Scanners (USB HID / Wireless / Bluetooth HID)**:
+  - Pair/plug in the scanner in HID keyboard mode with Enter (`CR/LF`) suffix enabled. Test directly in **Hardware & Printers → Barcode Scanner Test**.
+- **Cash Drawers**: Connect RJ11 to the thermal printer or configure ESC/POS TCP kick in Hardware Settings.
+
+## 3. Cloud Sync & Remote Online Admin Dashboard Deployment
+1. Create a Supabase project and execute `supabase/migrations/001_initial_schema.sql` in the SQL Editor.
+2. Create your Owner user in Supabase Auth and insert their UUID into `public.admin_profiles` (`role = 'SUPER_ADMIN'`).
+3. In the Desktop app (**Business & Sync Settings**), enter your Supabase URL, Anon Key, enable Cloud Sync, and authenticate with the Owner email/password.
+4. Deploy `apps/web-admin` to Vercel (set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`), then enroll 2FA under the **SECURITY** tab.
+
+## 4. Development Commands
+```bash
+npm install
+npm run build:shared
+npm test
+npm run typecheck
+npm run build:desktop
+npm run build:web
+npm run package:win
+```
