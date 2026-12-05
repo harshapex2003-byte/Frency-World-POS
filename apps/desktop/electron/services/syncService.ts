@@ -21,8 +21,13 @@ export class SyncService {
   private lastError: string | null = null;
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
+  private updateTelemetry: Record<string, unknown> = {};
 
   constructor(private readonly db: LocalDatabase, private readonly appVersion: string) {}
+
+  setUpdateTelemetry(telemetry: Record<string, unknown>): void {
+    this.updateTelemetry = telemetry;
+  }
 
   start(): void {
     this.loadStoredCloudSession();
@@ -126,6 +131,39 @@ export class SyncService {
           is_active: Number(u.is_active) === 1,
           last_login_at: u.last_login_at,
           updated_at: u.updated_at,
+        }, now);
+      }
+
+      // All categories
+      const categories = this.db.prepare('SELECT * FROM categories').all();
+      for (const c of categories) {
+        this.queueOutbox('CATEGORY', String(c.id), {
+          id: c.id,
+          name: c.name,
+          name_si: c.name_si || '',
+          parent_id: c.parent_id || null,
+          icon: c.icon || 'Tag',
+          color: c.color || '#172554',
+          display_order: Number(c.display_order || 0),
+          is_active: Number(c.is_active ?? 1) === 1,
+          is_archived: Number(c.is_archived ?? 0) === 1,
+          updated_at: c.updated_at || c.created_at,
+        }, now);
+      }
+
+      // All customers
+      const customers = this.db.prepare('SELECT * FROM customers').all();
+      for (const cu of customers) {
+        this.queueOutbox('CUSTOMER', String(cu.id), {
+          id: cu.id,
+          name: cu.name,
+          phone: cu.phone || '',
+          address: cu.address || '',
+          credit_limit_cents: Number(cu.credit_limit_cents || 0),
+          credit_period_days: Number(cu.credit_period_days || 30),
+          outstanding_balance_cents: Number(cu.outstanding_balance_cents || 0),
+          is_active: Number(cu.is_active) === 1,
+          updated_at: cu.updated_at,
         }, now);
       }
 
@@ -281,7 +319,7 @@ export class SyncService {
         this.db.prepare("SELECT COUNT(*) as c FROM sync_outbox WHERE status IN ('PENDING','FAILED')").get()?.c ?? 0
       );
 
-      // Heartbeat shop device status
+      // Heartbeat shop device status + software update telemetry
       await this.upsertSupabaseTable(cfg.url, cfg.anonKey, 'shop_devices', {
         id: cfg.deviceId,
         name: os.hostname(),
@@ -292,6 +330,7 @@ export class SyncService {
         last_sync_at: new Date().toISOString(),
         last_backup_at: lastBak ? String(lastBak.created_at) : null,
         pending_sync_count: remainingPending,
+        ...this.updateTelemetry,
       });
 
       // Pull remote staff permissions & settings updates safely
@@ -376,6 +415,15 @@ export class SyncService {
         break;
       case 'AUDIT_LOG':
         await this.upsertSupabaseTable(url, anonKey, 'audit_logs_sync', payload);
+        break;
+      case 'CATEGORY':
+        await this.upsertSupabaseTable(url, anonKey, 'categories_sync', payload);
+        break;
+      case 'CUSTOMER':
+        await this.upsertSupabaseTable(url, anonKey, 'customers_sync', payload);
+        break;
+      case 'CUSTOMER_PAYMENT':
+        await this.upsertSupabaseTable(url, anonKey, 'customer_payments_sync', payload);
         break;
       default:
         break;

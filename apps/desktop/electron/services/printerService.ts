@@ -7,10 +7,15 @@ import {
   buildEscPosReceiptBytes,
   renderA4InvoiceHtml,
   renderBarcodeLabelsHtml,
+  renderCustomerPaymentA4Html,
+  renderCustomerPaymentThermalHtml,
+  renderThermalDailySummaryHtml,
   renderThermalReceiptHtml,
   type BarcodeLabelItem,
+  type CreditPaymentReceiptData,
   type DocumentRenderData,
   type PaperSize,
+  type ThermalDailySummaryData,
   type UserSummary,
 } from '@frency/shared';
 import type { LocalDatabase } from '../db/sqliteAdapter';
@@ -32,6 +37,39 @@ export class PrinterService {
     }));
   }
 
+  private async verifyConfiguredPrinterAvailable(
+    printerName: string | undefined,
+    silent: boolean
+  ): Promise<{ ok: boolean; error?: string }> {
+    const clean = (printerName || '').trim();
+    if (!clean) {
+      if (silent) {
+        return {
+          ok: false,
+          error: 'No thermal printer selected. Please select your thermal printer in Hardware Settings.',
+        };
+      }
+      return { ok: true };
+    }
+    if (clean.startsWith('tcp://')) {
+      return { ok: true };
+    }
+    const probeWin = new BrowserWindow({ show: false });
+    try {
+      const list = await probeWin.webContents.getPrintersAsync();
+      const match = list.find((p) => p.name === clean);
+      if (!match) {
+        return {
+          ok: false,
+          error: `Configured printer "${clean}" is offline or not installed in Windows. Never routing silently to an unrelated printer.`,
+        };
+      }
+      return { ok: true };
+    } finally {
+      if (!probeWin.isDestroyed()) probeWin.close();
+    }
+  }
+
   async printThermalReceipt(
     actor: UserSummary,
     data: DocumentRenderData,
@@ -41,36 +79,96 @@ export class PrinterService {
       copies?: number;
       silent?: boolean;
       openCashDrawer?: boolean;
+      autoCut?: boolean;
     }
   ): Promise<{ success: boolean; error?: string }> {
     const html = renderThermalReceiptHtml(data, options.paperSize);
     const copies = Math.max(1, options.copies ?? 1);
     const docType = options.paperSize === '58mm' ? 'THERMAL_58' : 'THERMAL_80';
+    const silent = options.silent ?? true;
+
+    const avail = await this.verifyConfiguredPrinterAvailable(options.printerName, silent);
+    if (!avail.ok) {
+      this.logPrint(data.sale.id, docType, options.printerName || 'Unconfigured', copies, Boolean(data.isReprint), 'FAILED', avail.error || 'Unavailable', actor.fullName);
+      return { success: false, error: avail.error };
+    }
 
     try {
-      // If printerName is a network IP:port (e.g. tcp://192.168.1.50:9100), send raw ESC/POS directly
       if (options.printerName?.startsWith('tcp://')) {
         const bytes = buildEscPosReceiptBytes(data, options.paperSize, {
           openDrawer: options.openCashDrawer,
-          autoCut: true,
+          autoCut: options.autoCut ?? true,
         });
         await this.sendRawTcpEscPos(options.printerName, bytes);
       } else {
         await this.printHtmlInHiddenWindow(html, {
           printerName: options.printerName || undefined,
-          silent: options.silent ?? Boolean(options.printerName),
+          silent,
           copies,
           pageSize: options.paperSize === '58mm' ? { width: 58000, height: 297000 } : { width: 80000, height: 297000 },
         });
       }
 
-      this.logPrint(data.sale.id, docType, options.printerName || 'Default', copies, Boolean(data.isReprint), 'SUCCESS', null, actor.fullName);
+      this.logPrint(data.sale.id, docType, options.printerName || 'Dialog', copies, Boolean(data.isReprint), 'SUCCESS', null, actor.fullName);
       return { success: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.logPrint(data.sale.id, docType, options.printerName || 'Default', copies, Boolean(data.isReprint), 'FAILED', msg, actor.fullName);
+      this.logPrint(data.sale.id, docType, options.printerName || 'Dialog', copies, Boolean(data.isReprint), 'FAILED', msg, actor.fullName);
       return { success: false, error: msg };
     }
+  }
+
+  async printThermalHtmlDirect(
+    html: string,
+    paperSize: PaperSize,
+    printerName?: string,
+    silent = true
+  ): Promise<{ success: boolean; error?: string }> {
+    const avail = await this.verifyConfiguredPrinterAvailable(printerName, silent);
+    if (!avail.ok) return { success: false, error: avail.error };
+    try {
+      await this.printHtmlInHiddenWindow(html, {
+        printerName: printerName || undefined,
+        silent,
+        copies: 1,
+        pageSize: paperSize === '58mm' ? { width: 58000, height: 297000 } : { width: 80000, height: 297000 },
+      });
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async printCustomerPaymentThermal(
+    data: CreditPaymentReceiptData,
+    paperSize: PaperSize,
+    printerName?: string,
+    silent = true
+  ): Promise<{ success: boolean; error?: string }> {
+    const html = renderCustomerPaymentThermalHtml(data, paperSize);
+    return this.printThermalHtmlDirect(html, paperSize, printerName, silent);
+  }
+
+  async generateCustomerPaymentPdf(
+    data: CreditPaymentReceiptData,
+    saveToPath?: string
+  ): Promise<{ pdfPath: string; base64: string }> {
+    const html = renderCustomerPaymentA4Html(data);
+    const num = data.payment.receiptNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const outPath = saveToPath || path.join(this.pdfOutputDir, `${num}.pdf`);
+    const pdfBuffer = await this.renderHtmlToPdfBuffer(html, { pageSize: 'A4', printBackground: true });
+    fs.writeFileSync(outPath, pdfBuffer);
+    return { pdfPath: outPath, base64: pdfBuffer.toString('base64') };
+  }
+
+  async printThermalDailySummary(
+    data: ThermalDailySummaryData,
+    paperSize: PaperSize,
+    printerName?: string,
+    silent = true
+  ): Promise<{ success: boolean; error?: string }> {
+    const html = renderThermalDailySummaryHtml(data, paperSize);
+    return this.printThermalHtmlDirect(html, paperSize, printerName, silent);
   }
 
   async generateA4InvoicePdf(
@@ -128,7 +226,6 @@ export class PrinterService {
   }
 
   async openCashDrawerTcp(tcpUri: string): Promise<void> {
-    // Standard ESC/POS drawer kick: ESC p 0 25 250
     const kick = new Uint8Array([0x1b, 0x70, 0x00, 0x19, 0xfa]);
     await this.sendRawTcpEscPos(tcpUri, kick);
   }

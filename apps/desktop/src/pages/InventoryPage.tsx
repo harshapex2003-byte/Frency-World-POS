@@ -1,15 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { formatLkr, generateOfflineBarcodeSvg, toCents, type Product } from '@frency/shared';
-import { Barcode, Download, PackagePlus, Plus, Printer, Search, Upload } from 'lucide-react';
+import { formatLkr, generateOfflineBarcodeSvg, toCents, type Category, type Product } from '@frency/shared';
+import { Barcode, Download, FolderTree, PackagePlus, Plus, Printer, Search, Upload } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Modal } from '../components/UiPrimitives';
 
 export const InventoryPage: React.FC = () => {
   const { session, settings, notify, can } = useApp();
   const token = session?.token ?? '';
+  const canSeeCost = session?.user.role === 'SUPER_ADMIN' || session?.user.role === 'SUPERVISOR';
 
   const [products, setProducts] = useState<Product[]>([]);
-  const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
   const [search, setSearch] = useState('');
   const [onlyLow, setOnlyLow] = useState(false);
 
@@ -17,8 +18,18 @@ export const InventoryPage: React.FC = () => {
   const [adjustModalOpen, setAdjustModalOpen] = useState(false);
   const [labelModalOpen, setLabelModalOpen] = useState(false);
   const [catModalOpen, setCatModalOpen] = useState(false);
-  const [newCatName, setNewCatName] = useState('');
-  const [newCatNameSi, setNewCatNameSi] = useState('');
+  const [catForm, setCatForm] = useState<{
+    id?: string;
+    name: string;
+    nameSi: string;
+    parentId: string;
+    color: string;
+    icon: string;
+    displayOrder: number;
+    isActive: boolean;
+  }>({ name: '', nameSi: '', parentId: '', color: '#172554', icon: 'Tag', displayOrder: 0, isActive: true });
+  const [reassignFromId, setReassignFromId] = useState('');
+  const [reassignToId, setReassignToId] = useState('');
 
   const [editing, setEditing] = useState<Partial<Product> & { purchaseStr?: string; retailStr?: string }>({});
   const [adjustTarget, setAdjustTarget] = useState<Product | null>(null);
@@ -34,7 +45,7 @@ export const InventoryPage: React.FC = () => {
     if (!token) return;
     const [prods, cats] = await Promise.all([
       window.frencyApi.inventory.listProducts(token, { search, onlyLowStock: onlyLow }),
-      window.frencyApi.inventory.listCategories(token),
+      window.frencyApi.inventory.listCategories(token, true),
     ]);
     setProducts(prods);
     setCategories(cats);
@@ -158,9 +169,9 @@ export const InventoryPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setCatModalOpen(true)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-[#172554]"
               >
-                + Category
+                <FolderTree className="h-3.5 w-3.5 text-[#DB2777]" /> Categories ({categories.filter((c) => !c.isArchived).length})
               </button>
               <button
                 type="button"
@@ -233,7 +244,7 @@ export const InventoryPage: React.FC = () => {
               <th className="p-3">Product</th>
               <th className="p-3">SKU / Barcode</th>
               <th className="p-3">Category</th>
-              <th className="p-3 text-right">Purchase</th>
+              {canSeeCost && <th className="p-3 text-right">Purchase</th>}
               <th className="p-3 text-right">Retail</th>
               <th className="p-3 text-right">Stock</th>
               <th className="p-3 text-right">Actions</th>
@@ -251,7 +262,7 @@ export const InventoryPage: React.FC = () => {
                   <div className="text-[11px] text-slate-500 font-mono">{p.barcode}</div>
                 </td>
                 <td className="p-3">{p.categoryName || '-'}</td>
-                <td className="p-3 text-right tabular-nums">{formatLkr(p.purchasePriceCents)}</td>
+                {canSeeCost && <td className="p-3 text-right tabular-nums">{formatLkr(p.purchasePriceCents)}</td>}
                 <td className="p-3 text-right font-bold tabular-nums">{formatLkr(p.retailPriceCents)}</td>
                 <td className="p-3 text-right">
                   <span
@@ -439,24 +450,153 @@ export const InventoryPage: React.FC = () => {
         </div>
       </Modal>
 
-      {/* New Category Modal */}
-      <Modal open={catModalOpen} title="Add Product Category" onClose={() => setCatModalOpen(false)}>
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            await window.frencyApi.inventory.upsertCategory(token, newCatName, newCatNameSi);
-            setNewCatName('');
-            setNewCatNameSi('');
-            setCatModalOpen(false);
-            await loadData();
-            notify('success', 'Category added.');
-          }}
-          className="space-y-3 text-xs"
-        >
-          <input required placeholder="Category Name (English)" value={newCatName} onChange={(e) => setNewCatName(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2" />
-          <input placeholder="Category Name (Sinhala)" value={newCatNameSi} onChange={(e) => setNewCatNameSi(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2" />
-          <button type="submit" className="w-full rounded-lg bg-[#172554] py-2 font-bold text-white">Save Category</button>
-        </form>
+      {/* Dynamic Category Management Modal */}
+      <Modal open={catModalOpen} title="Dynamic Category Management" onClose={() => setCatModalOpen(false)} maxWidthClass="max-w-4xl">
+        <div className="space-y-4 text-xs">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await window.frencyApi.inventory.upsertCategory(token, {
+                  id: catForm.id,
+                  name: catForm.name,
+                  nameSi: catForm.nameSi,
+                  parentId: catForm.parentId || null,
+                  color: catForm.color,
+                  icon: catForm.icon,
+                  displayOrder: catForm.displayOrder,
+                  isActive: catForm.isActive,
+                });
+                setCatForm({ name: '', nameSi: '', parentId: '', color: '#172554', icon: 'Tag', displayOrder: 0, isActive: true });
+                await loadData();
+                notify('success', 'Category saved & queued for cloud sync.');
+              } catch (err) {
+                notify('error', err instanceof Error ? err.message : 'Category error');
+              }
+            }}
+            className="grid grid-cols-1 md:grid-cols-6 gap-2 bg-slate-50 p-3 rounded-lg border border-slate-200 items-end"
+          >
+            <div className="md:col-span-2">
+              <label className="font-semibold text-slate-600">Name (EN)*</label>
+              <input required value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} className="w-full rounded border border-slate-300 px-2.5 py-1.5 mt-1" />
+            </div>
+            <div>
+              <label className="font-semibold text-slate-600">Name (සිංහල)</label>
+              <input value={catForm.nameSi} onChange={(e) => setCatForm({ ...catForm, nameSi: e.target.value })} className="w-full rounded border border-slate-300 px-2.5 py-1.5 mt-1" />
+            </div>
+            <div>
+              <label className="font-semibold text-slate-600">Parent Category</label>
+              <select value={catForm.parentId} onChange={(e) => setCatForm({ ...catForm, parentId: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1.5 mt-1">
+                <option value="">Top-level</option>
+                {categories.filter((c) => c.id !== catForm.id && !c.isArchived).map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="font-semibold text-slate-600">Color &amp; Order</label>
+              <div className="flex gap-1 mt-1">
+                <input type="color" value={catForm.color} onChange={(e) => setCatForm({ ...catForm, color: e.target.value })} className="h-8 w-10 rounded border" />
+                <input type="number" value={catForm.displayOrder} onChange={(e) => setCatForm({ ...catForm, displayOrder: Number(e.target.value) })} className="w-full rounded border border-slate-300 px-2 py-1.5" />
+              </div>
+            </div>
+            <div className="flex gap-1">
+              <button type="submit" className="flex-1 rounded-lg bg-[#DB2777] py-2 font-bold text-white">{catForm.id ? 'Update' : 'Add'}</button>
+              {catForm.id && (
+                <button type="button" onClick={() => setCatForm({ name: '', nameSi: '', parentId: '', color: '#172554', icon: 'Tag', displayOrder: 0, isActive: true })} className="rounded-lg border border-slate-300 px-2">Clear</button>
+              )}
+            </div>
+          </form>
+
+          {/* Move Products Safely */}
+          <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-lg p-2.5">
+            <span className="font-bold text-[#172554]">Move Products Between Categories:</span>
+            <select value={reassignFromId} onChange={(e) => setReassignFromId(e.target.value)} className="rounded border border-slate-300 px-2 py-1">
+              <option value="">From category...</option>
+              {categories.map((c) => (<option key={c.id} value={c.id}>{c.name} ({c.productCount})</option>))}
+            </select>
+            <span>→</span>
+            <select value={reassignToId} onChange={(e) => setReassignToId(e.target.value)} className="rounded border border-slate-300 px-2 py-1">
+              <option value="">Target category...</option>
+              {categories.filter((c) => !c.isArchived).map((c) => (<option key={c.id} value={c.id}>{c.name}</option>))}
+            </select>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!reassignFromId || !reassignToId || reassignFromId === reassignToId) return;
+                const count = await window.frencyApi.inventory.reassignCategoryProducts(token, reassignFromId, reassignToId);
+                await loadData();
+                notify('success', `Moved ${count} product(s).`);
+              }}
+              className="rounded bg-[#172554] px-3 py-1 font-bold text-white"
+            >
+              Move Products
+            </button>
+          </div>
+
+          {/* Categories Table */}
+          <div className="max-h-64 overflow-y-auto border border-slate-200 rounded-lg">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 border-b text-left text-slate-600">
+                <tr>
+                  <th className="p-2">Category</th>
+                  <th className="p-2">Parent</th>
+                  <th className="p-2 text-right">Products</th>
+                  <th className="p-2 text-right">Stock Qty</th>
+                  {canSeeCost && <th className="p-2 text-right">Stock Value</th>}
+                  <th className="p-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {categories.map((c) => (
+                  <tr key={c.id} className={c.isArchived ? 'opacity-50 bg-slate-50' : ''}>
+                    <td className="p-2">
+                      <span className="inline-block h-2.5 w-2.5 rounded-full mr-1.5" style={{ backgroundColor: c.color }} />
+                      <strong>{c.name}</strong> {c.nameSi ? `(${c.nameSi})` : ''}
+                    </td>
+                    <td className="p-2">{c.parentName || '-'}</td>
+                    <td className="p-2 text-right tabular-nums">{c.productCount ?? 0}</td>
+                    <td className="p-2 text-right tabular-nums">{c.totalStockQty ?? 0}</td>
+                    {canSeeCost && <td className="p-2 text-right tabular-nums">{formatLkr(c.stockValuationCents ?? 0)}</td>}
+                    <td className="p-2 text-right space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCatForm({
+                            id: c.id,
+                            name: c.name,
+                            nameSi: c.nameSi,
+                            parentId: c.parentId || '',
+                            color: c.color,
+                            icon: c.icon,
+                            displayOrder: c.displayOrder,
+                            isActive: c.isActive,
+                          })
+                        }
+                        className="rounded border border-slate-300 px-2 py-0.5 font-semibold"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!c.isArchived && (c.productCount ?? 0) > 0) {
+                            notify('warning', 'Archive blocks deletion only—products stay safe. Move products first if desired.');
+                          }
+                          await window.frencyApi.inventory.archiveCategory(token, c.id, !c.isArchived);
+                          await loadData();
+                        }}
+                        className="rounded border border-amber-300 px-2 py-0.5 font-semibold text-[#D97706]"
+                      >
+                        {c.isArchived ? 'Restore' : 'Archive'}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </Modal>
     </div>
   );

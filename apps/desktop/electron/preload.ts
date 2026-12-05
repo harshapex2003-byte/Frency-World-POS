@@ -30,9 +30,14 @@ contextBridge.exposeInMainWorld('frencyApi', {
     upsertProduct: (token: string, payload: unknown) => invoke('inv:upsertProduct', token, payload),
     adjustStock: (token: string, payload: unknown) => invoke('inv:adjustStock', token, payload),
     receivePurchase: (token: string, payload: unknown) => invoke('inv:receivePurchase', token, payload),
-    listCategories: (token: string) => invoke('inv:listCategories', token),
-    upsertCategory: (token: string, name: string, nameSi: string) =>
-      invoke('inv:upsertCategory', token, name, nameSi),
+    listCategories: (token: string, includeArchived?: boolean) =>
+      invoke('inv:listCategories', token, includeArchived),
+    upsertCategory: (token: string, payload: unknown) =>
+      invoke('inv:upsertCategory', token, payload),
+    archiveCategory: (token: string, id: string, archive: boolean) =>
+      invoke('inv:archiveCategory', token, id, archive),
+    reassignCategoryProducts: (token: string, fromId: string, toId: string | null) =>
+      invoke('inv:reassignCategoryProducts', token, fromId, toId),
     listBrands: (token: string) => invoke('inv:listBrands', token),
     upsertBrand: (token: string, name: string) => invoke('inv:upsertBrand', token, name),
     listServices: (token: string) => invoke('inv:listServices', token),
@@ -57,6 +62,7 @@ contextBridge.exposeInMainWorld('frencyApi', {
     processReturn: (token: string, payload: unknown) => invoke('pos:processReturn', token, payload),
     listSales: (token: string, filters?: unknown) => invoke('pos:listSales', token, filters),
     getSale: (token: string, saleId: string) => invoke('pos:getSale', token, saleId),
+    getSaleAuditHistory: (token: string, saleId: string) => invoke('pos:getSaleAuditHistory', token, saleId),
     saveDraft: (token: string, counterNumber: string, payload: unknown) =>
       invoke('pos:saveDraft', token, counterNumber, payload),
     loadDraft: (token: string, counterNumber: string) => invoke('pos:loadDraft', token, counterNumber),
@@ -68,8 +74,22 @@ contextBridge.exposeInMainWorld('frencyApi', {
   ops: {
     listCustomers: (token: string, search?: string) => invoke('ops:listCustomers', token, search),
     upsertCustomer: (token: string, payload: unknown) => invoke('ops:upsertCustomer', token, payload),
-    recordCustomerPayment: (token: string, customerId: string, amountCents: number, method: string, ref: string) =>
-      invoke('ops:recordCustomerPayment', token, customerId, amountCents, method, ref),
+    recordCustomerPayment: (
+      token: string,
+      customerId: string,
+      amountCents: number,
+      method: string,
+      ref: string,
+      saleId?: string | null,
+      notes?: string
+    ) => invoke('ops:recordCustomerPayment', token, customerId, amountCents, method, ref, saleId, notes),
+    listCustomerPayments: (token: string, customerId?: string) =>
+      invoke('ops:listCustomerPayments', token, customerId),
+    getCustomerStatement: (token: string, customerId: string) =>
+      invoke('ops:getCustomerStatement', token, customerId),
+    getCreditAging: (token: string) => invoke('ops:getCreditAging', token),
+    getRangeSummary: (token: string, fromIso: string, toIso: string) =>
+      invoke('ops:getRangeSummary', token, fromIso, toIso),
     listSuppliers: (token: string) => invoke('ops:listSuppliers', token),
     upsertSupplier: (token: string, payload: unknown) => invoke('ops:upsertSupplier', token, payload),
     getActiveShift: (token: string) => invoke('ops:getActiveShift', token),
@@ -91,8 +111,16 @@ contextBridge.exposeInMainWorld('frencyApi', {
   },
   hardware: {
     listPrinters: (token: string) => invoke('hw:listPrinters', token),
-    printThermal: (token: string, saleId: string, options: unknown) =>
+    printThermal: (token: string, saleId: string, options?: unknown) =>
       invoke('hw:printThermal', token, saleId, options),
+    printTestThermal: (token: string, paperSize?: '58mm' | '80mm') =>
+      invoke('hw:printTestThermal', token, paperSize),
+    printCustomerPaymentThermal: (token: string, payment: unknown) =>
+      invoke('hw:printCustomerPaymentThermal', token, payment),
+    generateCustomerPaymentPdf: (token: string, payment: unknown, saveAs?: boolean) =>
+      invoke('hw:generateCustomerPaymentPdf', token, payment, saveAs),
+    printThermalDailySummary: (token: string, fromIso: string, toIso: string) =>
+      invoke('hw:printThermalDailySummary', token, fromIso, toIso),
     generateInvoicePdf: (token: string, saleId: string, saveAs?: boolean) =>
       invoke('hw:generateInvoicePdf', token, saleId, saveAs),
     printA4Invoice: (token: string, saleId: string) => invoke('hw:printA4Invoice', token, saleId),
@@ -114,5 +142,18 @@ contextBridge.exposeInMainWorld('frencyApi', {
     syncNow: (token: string) => invoke('sync:syncNow', token),
     signInCloud: (token: string, email: string, password: string) =>
       invoke('sync:signInCloud', token, email, password),
+  },
+  updates: {
+    getState: (token: string) => invoke('upd:getState', token),
+    checkNow: (token: string) => invoke('upd:checkNow', token),
+    download: (token: string) => invoke('upd:download', token),
+    installNow: (token: string) => invoke('upd:installNow', token),
+    updatePrefs: (token: string, patch: unknown) => invoke('upd:updatePrefs', token, patch),
+    setActiveOperationBusy: (token: string, busy: boolean) => invoke('upd:setActiveOperationBusy', token, busy),
+    onStateChanged: (cb: (state: unknown) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, state: unknown) => cb(state);
+      ipcRenderer.on('update:stateChanged', listener);
+      return () => ipcRenderer.removeListener('update:stateChanged', listener);
+    },
   },
 });

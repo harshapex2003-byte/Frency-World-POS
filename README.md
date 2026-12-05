@@ -25,10 +25,14 @@
 - **Cash Drawers**: Connect RJ11 to the thermal printer or configure ESC/POS TCP kick in Hardware Settings.
 
 ## 3. Cloud Sync & Remote Online Admin Dashboard Deployment
-1. Create a Supabase project and execute `supabase/migrations/001_initial_schema.sql` in the SQL Editor.
-2. Create your Owner user in Supabase Auth and insert their UUID into `public.admin_profiles` (`role = 'SUPER_ADMIN'`).
-3. In the Desktop app (**Business & Sync Settings**), enter your Supabase URL, Anon Key, enable Cloud Sync, and authenticate with the Owner email/password.
-4. Deploy `apps/web-admin` to Vercel (set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`), then enroll 2FA under the **SECURITY** tab.
+1. Create a Supabase project and execute the SQL migrations in `supabase/migrations/` (`001_initial_schema.sql`, `002_v6_categories_credit.sql`, `003_v8_updates_monitoring.sql`) in the SQL Editor.
+2. Add your owner email to `private.owner_allowlist` and create your Owner user in Supabase Auth.
+3. In the Desktop app (**Business & Sync Settings**), enter your Supabase URL, Publishable/Anon Key, enable Cloud Sync, and authenticate with `Admin` (or owner email) + password.
+4. Deploy `apps/web-admin` to Vercel (set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`), then enroll 2FA under the **SECURITY** tab.
+
+## 4. Automatic Windows Updates & GitHub Releases
+- Push commits to `main` to run `.github/workflows/ci.yml` (typecheck, tests, web & desktop builds).
+- Push a semantic version tag (e.g. `git tag v1.0.1 && git push origin v1.0.1`) matching `apps/desktop/package.json` to run `.github/workflows/release.yml`, generating `Frency-World-Smart-POS-Setup-<version>-x64.exe`, `latest.yml`, `.blockmap`, and `SHA256SUMS.txt`.
 
 ## 4. Development Commands
 ```bash

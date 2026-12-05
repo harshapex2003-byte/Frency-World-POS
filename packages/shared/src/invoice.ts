@@ -1,6 +1,6 @@
 import { formatLkr } from './currency.js';
 import { t } from './i18n.js';
-import type { DocumentRenderData } from './types.js';
+import type { CreditPaymentReceiptData, DocumentRenderData } from './types.js';
 
 function esc(str: string): string {
   return str
@@ -159,6 +159,7 @@ export function renderA4InvoiceHtml(data: DocumentRenderData): string {
         <div><strong>Invoice No:</strong> ${esc(invNumber)}</div>
         <div><strong>POS Bill No:</strong> ${esc(sale.billNumber)}</div>
         <div><strong>Date:</strong> ${esc(issuedDate)}</div>
+        ${sale.outstandingCents > 0 && sale.dueDate ? `<div><strong>Due Date:</strong> ${esc(sale.dueDate)}</div>` : ''}
       </div>
     </div>
   </div>
@@ -222,12 +223,72 @@ export function renderA4InvoiceHtml(data: DocumentRenderData): string {
 
   <div class="signatures">
     <div class="sig-box">Customer Signature</div>
-    <div class="sig-box">Authorized Signature &amp; Stamp</div>
+    <div class="sig-box">
+      ${settings.businessStampDataUrl ? `<img src="${settings.businessStampDataUrl}" alt="Stamp" style="max-height:46px;margin:0 auto 4px;display:block;"/>` : ''}
+      ${settings.authorizedSignatureDataUrl ? `<img src="${settings.authorizedSignatureDataUrl}" alt="Signature" style="max-height:36px;margin:0 auto 4px;display:block;"/>` : ''}
+      Authorized Signature &amp; Stamp
+    </div>
   </div>
 
   <div class="footer">
     <span>${esc(settings.receiptFooterMessage || t(language, 'thankYou'))}</span>
     <span>Software by Harsh Apex Digital Solutions · harshapex.com.lk</span>
+  </div>
+</body>
+</html>`;
+}
+
+export function renderCustomerPaymentA4Html(data: CreditPaymentReceiptData): string {
+  const { settings, payment } = data;
+  const issuedDate = new Date(payment.createdAt).toLocaleString('en-GB', {
+    timeZone: 'Asia/Colombo',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Payment Receipt ${esc(payment.receiptNumber)}</title>
+<style>
+  @page { size: A4 portrait; margin: 16mm; }
+  body { font-family: 'Inter', 'Noto Sans Sinhala', Arial, sans-serif; color: #0F172A; font-size: 12px; }
+  .bar { height: 6px; background: linear-gradient(90deg, #172554 70%, #DB2777 100%); border-radius: 3px; margin-bottom: 18px; }
+  .head { display: flex; justify-content: space-between; border-bottom: 1px solid #CBD5E1; padding-bottom: 14px; }
+  .title { font-size: 20px; font-weight: 800; color: #172554; }
+  .box { background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 8px; padding: 14px; margin-top: 16px; }
+  .row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid #E2E8F0; }
+  .total { font-size: 16px; font-weight: 800; color: #16A34A; }
+  .footer { margin-top: 32px; font-size: 10px; color: #64748B; display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+  <div class="bar"></div>
+  <div class="head">
+    <div>
+      <div class="title">${esc(settings.businessName)}</div>
+      <div>${settings.address ? esc(settings.address) : ''}</div>
+      <div>Tel: ${esc(settings.phone)}</div>
+    </div>
+    <div style="text-align:right;">
+      <div class="title" style="color:#DB2777;">PAYMENT RECEIPT</div>
+      <div><strong>Receipt No:</strong> ${esc(payment.receiptNumber)}</div>
+      <div><strong>Date:</strong> ${esc(issuedDate)}</div>
+    </div>
+  </div>
+  <div class="box">
+    <div class="row"><span>Customer Name</span><strong>${esc(payment.customerName)}</strong></div>
+    <div class="row"><span>Phone</span><strong>${esc(payment.customerPhone || '-')}</strong></div>
+    ${payment.billNumber ? `<div class="row"><span>Allocated To Bill</span><strong>${esc(payment.billNumber)}</strong></div>` : ''}
+    <div class="row"><span>Payment Method</span><strong>${esc(payment.method)}</strong></div>
+    ${payment.reference ? `<div class="row"><span>Reference</span><strong>${esc(payment.reference)}</strong></div>` : ''}
+    <div class="row"><span>Previous Credit Balance</span><strong>${formatLkr(payment.previousBalanceCents)}</strong></div>
+    <div class="row total"><span>Amount Paid</span><span>${formatLkr(payment.amountCents)}</span></div>
+    <div class="row" style="border-bottom:none;"><span>Remaining Credit Balance</span><strong style="color:${payment.newBalanceCents > 0 ? '#DC2626' : '#16A34A'};">${formatLkr(payment.newBalanceCents)}</strong></div>
+  </div>
+  <div class="footer">
+    <span>Received By: ${esc(payment.recordedBy)}</span>
+    <span>Harsh Apex Digital Solutions · harshapex.com.lk</span>
   </div>
 </body>
 </html>`;

@@ -511,6 +511,48 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at);
     `,
   },
+  {
+    version: 2,
+    name: 'v6_categories_credit_printers',
+    sql: `
+      ALTER TABLE business_settings ADD COLUMN silent_print_receipt INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE business_settings ADD COLUMN print_receipt_logo INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE business_settings ADD COLUMN business_stamp_data_url TEXT;
+      ALTER TABLE business_settings ADD COLUMN authorized_signature_data_url TEXT;
+
+      ALTER TABLE categories ADD COLUMN parent_id TEXT REFERENCES categories(id);
+      ALTER TABLE categories ADD COLUMN icon TEXT NOT NULL DEFAULT 'Tag';
+      ALTER TABLE categories ADD COLUMN color TEXT NOT NULL DEFAULT '#172554';
+      ALTER TABLE categories ADD COLUMN display_order INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE categories ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE categories ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE categories ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+      UPDATE categories SET updated_at = created_at WHERE updated_at = '';
+
+      ALTER TABLE customers ADD COLUMN credit_period_days INTEGER NOT NULL DEFAULT 30;
+      ALTER TABLE sales ADD COLUMN due_date TEXT;
+
+      CREATE TABLE IF NOT EXISTS customer_payments (
+        id TEXT PRIMARY KEY,
+        receipt_number TEXT NOT NULL UNIQUE,
+        customer_id TEXT NOT NULL REFERENCES customers(id),
+        sale_id TEXT REFERENCES sales(id),
+        amount_cents INTEGER NOT NULL,
+        method TEXT NOT NULL CHECK(method IN ('CASH','CARD','BANK_TRANSFER')),
+        reference TEXT,
+        previous_balance_cents INTEGER NOT NULL,
+        new_balance_cents INTEGER NOT NULL,
+        recorded_by TEXT NOT NULL,
+        notes TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sales_customer_id ON sales(customer_id);
+      CREATE INDEX IF NOT EXISTS idx_sales_payment_status ON sales(payment_status);
+      CREATE INDEX IF NOT EXISTS idx_sale_items_product_id ON sale_items(product_id);
+      CREATE INDEX IF NOT EXISTS idx_customer_payments_cust_id ON customer_payments(customer_id);
+    `,
+  },
 ];
 
 export function runMigrations(db: LocalDatabase): void {

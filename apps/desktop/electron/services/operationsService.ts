@@ -1,5 +1,12 @@
 import crypto from 'node:crypto';
-import type { BusinessSettings, Customer, Supplier, UserSummary } from '@frency/shared';
+import {
+  derivePaymentStatus,
+  type BusinessSettings,
+  type Customer,
+  type CustomerPaymentRecord,
+  type Supplier,
+  type UserSummary,
+} from '@frency/shared';
 import type { LocalDatabase } from '../db/sqliteAdapter';
 
 export class OperationsService {
@@ -18,7 +25,7 @@ export class OperationsService {
       logoDataUrl: r.logo_data_url ? String(r.logo_data_url) : null,
       currency: 'LKR',
       timezone: 'Asia/Colombo',
-      defaultLanguage: (String(r.default_language) === 'si' ? 'si' : 'en'),
+      defaultLanguage: String(r.default_language) === 'si' ? 'si' : 'en',
       taxEnabled: Number(r.tax_enabled) === 1,
       taxLabel: String(r.tax_label || 'VAT'),
       taxRatePercent: Number(r.tax_rate_percent || 0),
@@ -43,6 +50,10 @@ export class OperationsService {
       labelHeightMm: Number(r.label_height_mm || 25),
       openCashDrawerOnCash: Number(r.open_cash_drawer_on_cash) === 1,
       autoCutReceipt: Number(r.auto_cut_receipt) === 1,
+      silentPrintReceipt: Number(r.silent_print_receipt ?? 1) === 1,
+      printReceiptLogo: Number(r.print_receipt_logo ?? 1) === 1,
+      businessStampDataUrl: r.business_stamp_data_url ? String(r.business_stamp_data_url) : null,
+      authorizedSignatureDataUrl: r.authorized_signature_data_url ? String(r.authorized_signature_data_url) : null,
       backupFolderPath: String(r.backup_folder_path || ''),
       backupRetentionDays: Number(r.backup_retention_days || 30),
       autoBackupEnabled: Number(r.auto_backup_enabled) === 1,
@@ -72,6 +83,7 @@ export class OperationsService {
             enable_split_payments = ?, auto_print_receipt = ?, default_paper_size = ?, receipt_copies = ?,
             default_receipt_printer = ?, default_a4_printer = ?, default_label_printer = ?,
             label_width_mm = ?, label_height_mm = ?, open_cash_drawer_on_cash = ?, auto_cut_receipt = ?,
+            silent_print_receipt = ?, print_receipt_logo = ?, business_stamp_data_url = ?, authorized_signature_data_url = ?,
             backup_folder_path = ?, backup_retention_days = ?, auto_backup_enabled = ?, backup_time = ?,
             usb_backup_path = ?, sync_enabled = ?, supabase_url = ?, supabase_anon_key = ?,
             counter_number = ?, updated_at = ?
@@ -107,6 +119,10 @@ export class OperationsService {
           next.labelHeightMm,
           next.openCashDrawerOnCash ? 1 : 0,
           next.autoCutReceipt ? 1 : 0,
+          next.silentPrintReceipt ? 1 : 0,
+          next.printReceiptLogo ? 1 : 0,
+          next.businessStampDataUrl,
+          next.authorizedSignatureDataUrl,
           next.backupFolderPath,
           next.backupRetentionDays,
           next.autoBackupEnabled ? 1 : 0,
@@ -152,7 +168,7 @@ export class OperationsService {
     return this.getSettings();
   }
 
-  // Customers & Suppliers
+  // Customers & Credit Ledger
   listCustomers(search = ''): Customer[] {
     const rows = search
       ? this.db
@@ -166,6 +182,7 @@ export class OperationsService {
       address: String(r.address || ''),
       email: String(r.email || ''),
       creditLimitCents: Number(r.credit_limit_cents || 0),
+      creditPeriodDays: Number(r.credit_period_days || 30),
       outstandingBalanceCents: Number(r.outstanding_balance_cents || 0),
       notes: String(r.notes || ''),
       isActive: Number(r.is_active) === 1,
@@ -178,36 +195,276 @@ export class OperationsService {
     const now = new Date().toISOString();
     const id = input.id || crypto.randomUUID();
     const existing = this.db.prepare('SELECT id FROM customers WHERE id = ?').get(id);
-    if (existing) {
+    const period = input.creditPeriodDays ?? 30;
+    this.db.transaction(() => {
+      if (existing) {
+        this.db
+          .prepare(
+            'UPDATE customers SET name = ?, phone = ?, address = ?, email = ?, credit_limit_cents = ?, credit_period_days = ?, notes = ?, is_active = ?, updated_at = ? WHERE id = ?'
+          )
+          .run(input.name, input.phone, input.address, input.email, input.creditLimitCents, period, input.notes, input.isActive ? 1 : 0, now, id);
+      } else {
+        this.db
+          .prepare(
+            'INSERT INTO customers (id, name, phone, address, email, credit_limit_cents, credit_period_days, outstanding_balance_cents, notes, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          )
+          .run(id, input.name, input.phone, input.address, input.email, input.creditLimitCents, period, input.outstandingBalanceCents ?? 0, input.notes, input.isActive ? 1 : 0, now, now);
+      }
+      const saved = this.db.prepare('SELECT * FROM customers WHERE id = ?').get(id)!;
       this.db
         .prepare(
-          'UPDATE customers SET name = ?, phone = ?, address = ?, email = ?, credit_limit_cents = ?, notes = ?, is_active = ?, updated_at = ? WHERE id = ?'
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'CUSTOMER', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
         )
-        .run(input.name, input.phone, input.address, input.email, input.creditLimitCents, input.notes, input.isActive ? 1 : 0, now, id);
-    } else {
-      this.db
-        .prepare(
-          'INSERT INTO customers (id, name, phone, address, email, credit_limit_cents, outstanding_balance_cents, notes, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-        )
-        .run(id, input.name, input.phone, input.address, input.email, input.creditLimitCents, input.outstandingBalanceCents ?? 0, input.notes, input.isActive ? 1 : 0, now, now);
-    }
+        .run(
+          crypto.randomUUID(),
+          id,
+          JSON.stringify({
+            id,
+            name: saved.name,
+            phone: saved.phone,
+            address: saved.address,
+            credit_limit_cents: Number(saved.credit_limit_cents),
+            credit_period_days: Number(saved.credit_period_days || 30),
+            outstanding_balance_cents: Number(saved.outstanding_balance_cents),
+            is_active: Number(saved.is_active) === 1,
+            updated_at: now,
+          }),
+          now
+        );
+    });
     return this.listCustomers().find((c) => c.id === id)!;
   }
 
-  recordCustomerPayment(actor: UserSummary, customerId: string, amountCents: number, method: string, reference: string): void {
+  recordCustomerPayment(
+    actor: UserSummary,
+    customerId: string,
+    amountCents: number,
+    method: 'CASH' | 'CARD' | 'BANK_TRANSFER',
+    reference: string,
+    saleId?: string | null,
+    notes?: string
+  ): CustomerPaymentRecord {
+    if (amountCents <= 0) throw new Error('Repayment amount must be greater than 0.');
     const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const receiptNumber = `RCP-${Date.now().toString().slice(-8)}`;
+
+    let record!: CustomerPaymentRecord;
+
     this.db.transaction(() => {
-      const cust = this.db.prepare('SELECT outstanding_balance_cents FROM customers WHERE id = ?').get(customerId);
+      const cust = this.db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId);
       if (!cust) throw new Error('Customer not found.');
-      const next = Math.max(0, Number(cust.outstanding_balance_cents) - amountCents);
-      this.db.prepare('UPDATE customers SET outstanding_balance_cents = ?, updated_at = ? WHERE id = ?').run(next, now, customerId);
+      const prevBal = Number(cust.outstanding_balance_cents || 0);
+      const appliedCents = Math.min(amountCents, prevBal > 0 ? prevBal : amountCents);
+      const newBal = Math.max(0, prevBal - appliedCents);
+
+      this.db.prepare('UPDATE customers SET outstanding_balance_cents = ?, updated_at = ? WHERE id = ?').run(newBal, now, customerId);
+
+      let billNumber: string | null = null;
+      if (saleId) {
+        const sale = this.db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
+        if (sale) {
+          billNumber = String(sale.bill_number);
+          const curPaid = Number(sale.paid_amount_cents);
+          const grand = Number(sale.grand_total_cents);
+          const nextPaid = Math.min(grand, curPaid + appliedCents);
+          const nextOutstanding = Math.max(0, grand - nextPaid);
+          const nextStatus = derivePaymentStatus(grand, nextPaid);
+          this.db
+            .prepare('UPDATE sales SET paid_amount_cents = ?, outstanding_cents = ?, payment_status = ? WHERE id = ?')
+            .run(nextPaid, nextOutstanding, nextStatus, saleId);
+        }
+      } else {
+        // FIFO allocate across oldest unpaid/partially paid sales for this customer
+        let remaining = appliedCents;
+        const openSales = this.db
+          .prepare("SELECT * FROM sales WHERE customer_id = ? AND outstanding_cents > 0 ORDER BY created_at ASC")
+          .all(customerId);
+        for (const s of openSales) {
+          if (remaining <= 0) break;
+          const out = Number(s.outstanding_cents);
+          const alloc = Math.min(remaining, out);
+          const nextPaid = Number(s.paid_amount_cents) + alloc;
+          const nextOut = out - alloc;
+          const nextSt = derivePaymentStatus(Number(s.grand_total_cents), nextPaid);
+          this.db
+            .prepare('UPDATE sales SET paid_amount_cents = ?, outstanding_cents = ?, payment_status = ? WHERE id = ?')
+            .run(nextPaid, nextOut, nextSt, s.id);
+          remaining -= alloc;
+        }
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO customer_payments (
+            id, receipt_number, customer_id, sale_id, amount_cents, method, reference,
+            previous_balance_cents, new_balance_cents, recorded_by, notes, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          receiptNumber,
+          customerId,
+          saleId ?? null,
+          appliedCents,
+          method,
+          reference || null,
+          prevBal,
+          newBal,
+          actor.fullName,
+          notes || null,
+          now
+        );
+
+      record = {
+        id,
+        receiptNumber,
+        customerId,
+        customerName: String(cust.name),
+        customerPhone: String(cust.phone || ''),
+        saleId: saleId ?? null,
+        billNumber,
+        amountCents: appliedCents,
+        method,
+        reference: reference || null,
+        previousBalanceCents: prevBal,
+        newBalanceCents: newBal,
+        recordedBy: actor.fullName,
+        notes: notes || null,
+        createdAt: now,
+      };
+
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'CUSTOMER_PAYMENT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          id,
+          JSON.stringify({
+            id,
+            receipt_number: receiptNumber,
+            customer_id: customerId,
+            customer_name: String(cust.name),
+            sale_id: saleId ?? null,
+            bill_number: billNumber,
+            amount_cents: appliedCents,
+            method,
+            reference: reference || null,
+            previous_balance_cents: prevBal,
+            new_balance_cents: newBal,
+            recorded_by: actor.fullName,
+            created_at: now,
+          }),
+          now
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'CUSTOMER', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          customerId,
+          JSON.stringify({
+            id: customerId,
+            name: cust.name,
+            phone: cust.phone,
+            address: cust.address,
+            credit_limit_cents: Number(cust.credit_limit_cents),
+            credit_period_days: Number(cust.credit_period_days || 30),
+            outstanding_balance_cents: newBal,
+            is_active: Number(cust.is_active) === 1,
+            updated_at: now,
+          }),
+          now
+        );
+
       this.db
         .prepare(
           `INSERT INTO audit_logs (id, user_id, user_name, device_id, action, entity_type, entity_id, details_json, created_at)
            VALUES (?, ?, ?, 'local', 'CUSTOMER_PAYMENT', 'CUSTOMER', ?, ?, ?)`
         )
-        .run(crypto.randomUUID(), actor.id, actor.fullName, customerId, JSON.stringify({ amountCents, method, reference }), now);
+        .run(crypto.randomUUID(), actor.id, actor.fullName, customerId, JSON.stringify({ receiptNumber, amountCents: appliedCents, method, reference }), now);
     });
+
+    return record;
+  }
+
+  listCustomerPayments(customerId?: string): CustomerPaymentRecord[] {
+    const rows = customerId
+      ? this.db
+          .prepare(
+            `SELECT cp.*, c.name as customer_name, c.phone as customer_phone, s.bill_number
+             FROM customer_payments cp
+             JOIN customers c ON c.id = cp.customer_id
+             LEFT JOIN sales s ON s.id = cp.sale_id
+             WHERE cp.customer_id = ?
+             ORDER BY cp.created_at DESC`
+          )
+          .all(customerId)
+      : this.db
+          .prepare(
+            `SELECT cp.*, c.name as customer_name, c.phone as customer_phone, s.bill_number
+             FROM customer_payments cp
+             JOIN customers c ON c.id = cp.customer_id
+             LEFT JOIN sales s ON s.id = cp.sale_id
+             ORDER BY cp.created_at DESC LIMIT 200`
+          )
+          .all();
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      receiptNumber: String(r.receipt_number),
+      customerId: String(r.customer_id),
+      customerName: String(r.customer_name),
+      customerPhone: String(r.customer_phone || ''),
+      saleId: r.sale_id ? String(r.sale_id) : null,
+      billNumber: r.bill_number ? String(r.bill_number) : null,
+      amountCents: Number(r.amount_cents),
+      method: String(r.method) as CustomerPaymentRecord['method'],
+      reference: r.reference ? String(r.reference) : null,
+      previousBalanceCents: Number(r.previous_balance_cents),
+      newBalanceCents: Number(r.new_balance_cents),
+      recordedBy: String(r.recorded_by),
+      notes: r.notes ? String(r.notes) : null,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  getCustomerStatement(customerId: string): {
+    customer: Customer;
+    openBills: Record<string, unknown>[];
+    payments: CustomerPaymentRecord[];
+  } {
+    const customer = this.listCustomers().find((c) => c.id === customerId);
+    if (!customer) throw new Error('Customer not found.');
+    const openBills = this.db
+      .prepare(
+        `SELECT id, bill_number, invoice_number, grand_total_cents, paid_amount_cents, outstanding_cents, payment_status, due_date, created_at
+         FROM sales WHERE customer_id = ? ORDER BY created_at DESC`
+      )
+      .all(customerId);
+    const payments = this.listCustomerPayments(customerId);
+    return { customer, openBills, payments };
+  }
+
+  getCreditAging(): Record<string, unknown>[] {
+    const today = new Date().toISOString().slice(0, 10);
+    return this.db
+      .prepare(
+        `SELECT s.id, s.bill_number, s.invoice_number, c.name as customer_name, c.phone as customer_phone,
+         s.grand_total_cents, s.paid_amount_cents, s.outstanding_cents, s.due_date, s.created_at,
+         CASE WHEN s.due_date IS NOT NULL AND s.due_date < ? THEN 1 ELSE 0 END as is_overdue
+         FROM sales s
+         JOIN customers c ON c.id = s.customer_id
+         WHERE s.outstanding_cents > 0
+         ORDER BY is_overdue DESC, s.created_at ASC`
+      )
+      .all(today);
   }
 
   listSuppliers(): Supplier[] {
@@ -352,12 +609,124 @@ export class OperationsService {
     return this.db.prepare('SELECT * FROM expenses ORDER BY expense_date DESC, created_at DESC LIMIT ?').all(limit);
   }
 
-  getDashboardMetrics(): Record<string, unknown> {
+  getRangeFinancialSummary(fromIso: string, toIso: string, includeConfidential = true): Record<string, unknown> {
+    const salesRow = this.db
+      .prepare(
+        `SELECT COUNT(*) as totalBills,
+         COALESCE(SUM(grand_total_cents),0) as totalSalesCents,
+         COALESCE(SUM(total_discount_cents),0) as totalDiscountsCents,
+         COALESCE(SUM(paid_amount_cents),0) as totalPaidAtSaleCents,
+         COALESCE(SUM(outstanding_cents),0) as outstandingFromSalesCents,
+         COALESCE(SUM(total_cost_cents),0) as cogsCents,
+         COALESCE(SUM(gross_profit_cents),0) as grossProfitCents
+         FROM sales WHERE status != 'VOIDED' AND created_at >= ? AND created_at <= ?`
+      )
+      .get(fromIso, toIso);
+
+    const payRows = this.db
+      .prepare(
+        `SELECT p.method, COALESCE(SUM(p.amount_cents),0) as total
+         FROM payments p JOIN sales s ON s.id = p.sale_id
+         WHERE s.status != 'VOIDED' AND s.created_at >= ? AND s.created_at <= ?
+         GROUP BY p.method`
+      )
+      .all(fromIso, toIso);
+    const payMap = new Map(payRows.map((r) => [String(r.method), Number(r.total)]));
+
+    const creditIssuedRow = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(grand_total_cents - paid_amount_cents),0) as issued
+         FROM sales WHERE status != 'VOIDED' AND created_at >= ? AND created_at <= ?`
+      )
+      .get(fromIso, toIso);
+
+    const creditRepaidRow = this.db
+      .prepare('SELECT COALESCE(SUM(amount_cents),0) as repaid FROM customer_payments WHERE created_at >= ? AND created_at <= ?')
+      .get(fromIso, toIso);
+
+    const refundsRow = this.db
+      .prepare('SELECT COALESCE(SUM(refund_amount_cents),0) as refunds FROM returns WHERE created_at >= ? AND created_at <= ?')
+      .get(fromIso, toIso);
+
+    const expensesRow = this.db
+      .prepare('SELECT COALESCE(SUM(amount_cents),0) as exp FROM expenses WHERE created_at >= ? AND created_at <= ?')
+      .get(fromIso, toIso);
+
+    const monthly = this.db
+      .prepare(
+        `SELECT substr(created_at, 1, 7) as month,
+         COUNT(*) as bills,
+         COALESCE(SUM(grand_total_cents),0) as salesCents,
+         COALESCE(SUM(total_discount_cents),0) as discountsCents,
+         COALESCE(SUM(gross_profit_cents),0) as grossProfitCents
+         FROM sales WHERE status != 'VOIDED' AND created_at >= ? AND created_at <= ?
+         GROUP BY month ORDER BY month ASC`
+      )
+      .all(fromIso, toIso);
+
+    const bestProducts = this.db
+      .prepare(
+        `SELECT si.name, SUM(si.qty) as qtySold, SUM(si.final_amount_cents) as revenueCents
+         FROM sale_items si JOIN sales s ON s.id = si.sale_id
+         WHERE s.status != 'VOIDED' AND s.created_at >= ? AND s.created_at <= ?
+         GROUP BY si.name ORDER BY revenueCents DESC LIMIT 8`
+      )
+      .all(fromIso, toIso);
+
+    const bestCategories = this.db
+      .prepare(
+        `SELECT COALESCE(c.name, 'Services / Uncategorized') as categoryName, SUM(si.final_amount_cents) as revenueCents
+         FROM sale_items si
+         JOIN sales s ON s.id = si.sale_id
+         LEFT JOIN products p ON p.id = si.product_id
+         LEFT JOIN categories c ON c.id = p.category_id
+         WHERE s.status != 'VOIDED' AND s.created_at >= ? AND s.created_at <= ?
+         GROUP BY categoryName ORDER BY revenueCents DESC LIMIT 8`
+      )
+      .all(fromIso, toIso);
+
+    const grossProfitCents = Number(salesRow?.grossProfitCents ?? 0);
+    const expensesCents = Number(expensesRow?.exp ?? 0);
+
+    return {
+      totalBills: Number(salesRow?.totalBills ?? 0),
+      totalSalesCents: Number(salesRow?.totalSalesCents ?? 0),
+      totalDiscountsCents: Number(salesRow?.totalDiscountsCents ?? 0),
+      cashSalesCents: payMap.get('CASH') ?? 0,
+      cardSalesCents: payMap.get('CARD') ?? 0,
+      bankSalesCents: payMap.get('BANK_TRANSFER') ?? 0,
+      creditIssuedCents: Number(creditIssuedRow?.issued ?? 0),
+      creditCollectedCents: Number(creditRepaidRow?.repaid ?? 0),
+      outstandingCreditCents: Number(
+        this.db.prepare('SELECT COALESCE(SUM(outstanding_balance_cents),0) as t FROM customers').get()?.t ?? 0
+      ),
+      refundsCents: Number(refundsRow?.refunds ?? 0),
+      expensesCents,
+      cogsCents: includeConfidential ? Number(salesRow?.cogsCents ?? 0) : null,
+      grossProfitCents: includeConfidential ? grossProfitCents : null,
+      netProfitCents: includeConfidential ? grossProfitCents - expensesCents : null,
+      monthly: monthly.map((m) => ({
+        month: String(m.month),
+        bills: Number(m.bills),
+        salesCents: Number(m.salesCents),
+        discountsCents: Number(m.discountsCents),
+        grossProfitCents: includeConfidential ? Number(m.grossProfitCents) : null,
+      })),
+      bestProducts,
+      bestCategories,
+    };
+  }
+
+  getDashboardMetrics(actor?: UserSummary): Record<string, unknown> {
+    const includeConfidential = !actor || actor.role === 'SUPER_ADMIN' || actor.role === 'SUPERVISOR';
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
     const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).toISOString();
     const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7).toISOString();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+    const startOf3Months = new Date(now.getFullYear(), now.getMonth() - 2, 1).toISOString();
+    const nowIso = now.toISOString();
+    const todayDate = nowIso.slice(0, 10);
 
     const sumRange = (fromIso: string, toIso?: string) => {
       const q = toIso
@@ -377,8 +746,8 @@ export class OperationsService {
             .get(fromIso);
       return {
         salesCents: Number(q?.sales ?? 0),
-        profitCents: Number(q?.profit ?? 0),
-        cogsCents: Number(q?.cogs ?? 0),
+        profitCents: includeConfidential ? Number(q?.profit ?? 0) : 0,
+        cogsCents: includeConfidential ? Number(q?.cogs ?? 0) : 0,
         discountsCents: Number(q?.discounts ?? 0),
         txCount: Number(q?.txCount ?? 0),
       };
@@ -388,6 +757,7 @@ export class OperationsService {
     const yesterday = sumRange(startOfYesterday, startOfToday);
     const week = sumRange(startOfWeek);
     const month = sumRange(startOfMonth);
+    const last3Months = this.getRangeFinancialSummary(startOf3Months, nowIso, includeConfidential);
 
     const expensesMonth = Number(
       this.db.prepare('SELECT COALESCE(SUM(amount_cents), 0) as t FROM expenses WHERE created_at >= ?').get(startOfMonth)?.t ?? 0
@@ -413,6 +783,14 @@ export class OperationsService {
 
     const custCredit = Number(
       this.db.prepare('SELECT COALESCE(SUM(outstanding_balance_cents),0) as t FROM customers').get()?.t ?? 0
+    );
+    const overdueCount = Number(
+      this.db
+        .prepare("SELECT COUNT(DISTINCT customer_id) as c FROM sales WHERE outstanding_cents > 0 AND due_date IS NOT NULL AND due_date < ?")
+        .get(todayDate)?.c ?? 0
+    );
+    const creditCollectedMonthCents = Number(
+      this.db.prepare('SELECT COALESCE(SUM(amount_cents),0) as t FROM customer_payments WHERE created_at >= ?').get(startOfMonth)?.t ?? 0
     );
     const supBal = Number(
       this.db.prepare('SELECT COALESCE(SUM(outstanding_balance_cents),0) as t FROM suppliers').get()?.t ?? 0
@@ -446,7 +824,7 @@ export class OperationsService {
     const pendingSync = this.db.prepare("SELECT COUNT(*) as cnt FROM sync_outbox WHERE status IN ('PENDING','FAILED')").get();
     const lastBackup = this.db.prepare("SELECT created_at, status FROM backup_records ORDER BY created_at DESC LIMIT 1").get();
     const lastSync = this.db.prepare("SELECT value FROM sync_metadata WHERE key = 'last_sync_at'").get();
-    const recentSales = this.db.prepare('SELECT id, bill_number, invoice_number, cashier_name, grand_total_cents, payment_method, created_at FROM sales ORDER BY created_at DESC LIMIT 10').all();
+    const recentSales = this.db.prepare('SELECT id, bill_number, invoice_number, cashier_name, grand_total_cents, payment_method, payment_status, created_at FROM sales ORDER BY created_at DESC LIMIT 10').all();
     const recentAudits = this.db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 15').all();
 
     return {
@@ -454,17 +832,20 @@ export class OperationsService {
       yesterday,
       week,
       month,
-      netProfitMonthCents: month.profitCents - expensesMonth,
+      last3Months,
+      netProfitMonthCents: includeConfidential ? month.profitCents - expensesMonth : 0,
       expensesMonthCents: expensesMonth,
       paymentsToday,
       inventory: {
         totalProducts: Number(invStats?.totalProducts ?? 0),
-        stockCostValueCents: Number(invStats?.stockCostValueCents ?? 0),
+        stockCostValueCents: includeConfidential ? Number(invStats?.stockCostValueCents ?? 0) : 0,
         stockRetailValueCents: Number(invStats?.stockRetailValueCents ?? 0),
         lowStockCount: Number(invStats?.lowStockCount ?? 0),
         outOfStockCount: Number(invStats?.outOfStockCount ?? 0),
       },
       customerOutstandingCents: custCredit,
+      overdueCreditCount: overdueCount,
+      creditCollectedMonthCents,
       supplierOutstandingCents: supBal,
       bestProducts,
       serviceVsStationery,
@@ -478,21 +859,70 @@ export class OperationsService {
     };
   }
 
-  runReport(reportType: string, fromIso: string, toIso: string): Record<string, unknown>[] {
+  runReport(reportType: string, fromIso: string, toIso: string, actor?: UserSummary): Record<string, unknown>[] {
+    const canSeeProfit = !actor || actor.role === 'SUPER_ADMIN' || actor.role === 'SUPERVISOR';
     switch (reportType) {
       case 'SALES_SUMMARY':
         return this.db
           .prepare(
             `SELECT bill_number, invoice_number, cashier_name, customer_name, payment_method, payment_status,
-             subtotal_cents, total_discount_cents, grand_total_cents, paid_amount_cents, outstanding_cents, gross_profit_cents, created_at
+             subtotal_cents, total_discount_cents, grand_total_cents, paid_amount_cents, outstanding_cents
+             ${canSeeProfit ? ', gross_profit_cents' : ''}, created_at
              FROM sales WHERE created_at >= ? AND created_at <= ? ORDER BY created_at DESC`
           )
           .all(fromIso, toIso);
+      case 'MONTHLY_COMPARISON':
+        return this.db
+          .prepare(
+            `SELECT substr(created_at, 1, 7) as month, COUNT(*) as bills,
+             COALESCE(SUM(grand_total_cents),0) as total_sales_cents,
+             COALESCE(SUM(total_discount_cents),0) as total_discounts_cents,
+             COALESCE(SUM(paid_amount_cents),0) as paid_at_sale_cents,
+             COALESCE(SUM(outstanding_cents),0) as credit_balance_cents
+             ${canSeeProfit ? ', COALESCE(SUM(total_cost_cents),0) as cogs_cents, COALESCE(SUM(gross_profit_cents),0) as gross_profit_cents' : ''}
+             FROM sales WHERE status != 'VOIDED' AND created_at >= ? AND created_at <= ?
+             GROUP BY month ORDER BY month DESC`
+          )
+          .all(fromIso, toIso);
+      case 'CASH_SALES':
+        return this.db
+          .prepare(
+            `SELECT bill_number, cashier_name, customer_name, grand_total_cents, paid_amount_cents, created_at
+             FROM sales WHERE payment_method IN ('CASH','SPLIT') AND created_at >= ? AND created_at <= ? ORDER BY created_at DESC`
+          )
+          .all(fromIso, toIso);
+      case 'CREDIT_SALES':
+        return this.db
+          .prepare(
+            `SELECT bill_number, invoice_number, customer_name, customer_phone, grand_total_cents, paid_amount_cents, outstanding_cents, payment_status, due_date, created_at
+             FROM sales WHERE (payment_method = 'CREDIT' OR outstanding_cents > 0) AND created_at >= ? AND created_at <= ? ORDER BY created_at DESC`
+          )
+          .all(fromIso, toIso);
+      case 'MIXED_PAYMENTS':
+        return this.db
+          .prepare(
+            `SELECT bill_number, customer_name, payment_method, grand_total_cents, paid_amount_cents, outstanding_cents, payment_status, created_at
+             FROM sales WHERE payment_method = 'SPLIT' AND created_at >= ? AND created_at <= ? ORDER BY created_at DESC`
+          )
+          .all(fromIso, toIso);
+      case 'CREDIT_PAYMENTS':
+        return this.db
+          .prepare(
+            `SELECT cp.receipt_number, c.name as customer_name, s.bill_number, cp.method, cp.amount_cents, cp.previous_balance_cents, cp.new_balance_cents, cp.recorded_by, cp.created_at
+             FROM customer_payments cp
+             JOIN customers c ON c.id = cp.customer_id
+             LEFT JOIN sales s ON s.id = cp.sale_id
+             WHERE cp.created_at >= ? AND cp.created_at <= ? ORDER BY cp.created_at DESC`
+          )
+          .all(fromIso, toIso);
+      case 'CREDIT_AGING':
+        return this.getCreditAging();
       case 'PRODUCT_SALES':
         return this.db
           .prepare(
             `SELECT si.name, si.sku, SUM(si.qty) as qty_sold, SUM(si.discount_cents) as total_discount_cents,
-             SUM(si.final_amount_cents) as revenue_cents, SUM(si.final_amount_cents - (si.qty * si.cost_price_cents)) as profit_cents
+             SUM(si.final_amount_cents) as revenue_cents
+             ${canSeeProfit ? ', SUM(si.final_amount_cents - (si.qty * si.cost_price_cents)) as profit_cents' : ''}
              FROM sale_items si JOIN sales s ON s.id = si.sale_id
              WHERE si.item_type = 'PRODUCT' AND s.created_at >= ? AND s.created_at <= ?
              GROUP BY si.name, si.sku ORDER BY revenue_cents DESC`
@@ -511,6 +941,7 @@ export class OperationsService {
         return this.db
           .prepare(
             `SELECT COALESCE(c.name, 'Services / Uncategorized') as category_name, SUM(si.qty) as qty_sold, SUM(si.final_amount_cents) as revenue_cents
+             ${canSeeProfit ? ', SUM(si.final_amount_cents - (si.qty * si.cost_price_cents)) as profit_cents' : ''}
              FROM sale_items si
              JOIN sales s ON s.id = si.sale_id
              LEFT JOIN products p ON p.id = si.product_id
@@ -522,7 +953,8 @@ export class OperationsService {
       case 'STAFF_SALES':
         return this.db
           .prepare(
-            `SELECT cashier_name, COUNT(*) as bills, SUM(grand_total_cents) as revenue_cents, SUM(total_discount_cents) as discounts_cents, SUM(gross_profit_cents) as profit_cents
+            `SELECT cashier_name, COUNT(*) as bills, SUM(grand_total_cents) as revenue_cents, SUM(total_discount_cents) as discounts_cents
+             ${canSeeProfit ? ', SUM(gross_profit_cents) as profit_cents' : ''}
              FROM sales WHERE created_at >= ? AND created_at <= ? GROUP BY cashier_name ORDER BY revenue_cents DESC`
           )
           .all(fromIso, toIso);
@@ -546,14 +978,15 @@ export class OperationsService {
           .all(fromIso, toIso);
       case 'CREDIT_CUSTOMERS':
         return this.db
-          .prepare('SELECT name, phone, address, credit_limit_cents, outstanding_balance_cents FROM customers WHERE outstanding_balance_cents > 0 ORDER BY outstanding_balance_cents DESC')
+          .prepare('SELECT name, phone, address, credit_limit_cents, credit_period_days, outstanding_balance_cents FROM customers WHERE outstanding_balance_cents > 0 ORDER BY outstanding_balance_cents DESC')
           .all();
       case 'STOCK_VALUATION':
         return this.db
           .prepare(
-            `SELECT name, sku, barcode, stock_qty, purchase_price_cents, retail_price_cents,
-             (stock_qty * purchase_price_cents) as cost_value_cents, (stock_qty * retail_price_cents) as retail_value_cents
-             FROM products WHERE is_active = 1 ORDER BY cost_value_cents DESC`
+            `SELECT name, sku, barcode, stock_qty,
+             ${canSeeProfit ? 'purchase_price_cents, (stock_qty * purchase_price_cents) as cost_value_cents,' : ''}
+             retail_price_cents, (stock_qty * retail_price_cents) as retail_value_cents
+             FROM products WHERE is_active = 1 ORDER BY retail_value_cents DESC`
           )
           .all();
       case 'STOCK_MOVEMENTS':

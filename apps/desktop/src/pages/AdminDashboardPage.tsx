@@ -1,13 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { formatLkr } from '@frency/shared';
-import {
-  AlertTriangle,
-  Boxes,
-  Cloud,
-  HardDrive,
-  TrendingUp,
-  Wallet,
-} from 'lucide-react';
+import { AlertTriangle, Boxes, Cloud, HardDrive, History, TrendingUp, Wallet } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useApp } from '../context/AppContext';
 import { StatCard } from '../components/UiPrimitives';
@@ -17,6 +10,12 @@ interface DashboardData {
   yesterday: { salesCents: number; txCount: number };
   week: { salesCents: number; txCount: number };
   month: { salesCents: number; profitCents: number; txCount: number };
+  last3Months: {
+    totalBills: number;
+    totalSalesCents: number;
+    grossProfitCents: number | null;
+    monthly: Array<{ month: string; salesCents: number; grossProfitCents: number | null }>;
+  };
   netProfitMonthCents: number;
   expensesMonthCents: number;
   inventory: {
@@ -27,15 +26,15 @@ interface DashboardData {
     outOfStockCount: number;
   };
   customerOutstandingCents: number;
-  supplierOutstandingCents: number;
+  overdueCreditCount: number;
+  creditCollectedMonthCents: number;
   bestProducts: Array<{ name: string; qtySold: number; revenueCents: number }>;
-  serviceVsStationery: Array<{ item_type: string; revenueCents: number }>;
   cashierPerf: Array<{ cashier_name: string; txCount: number; salesCents: number; discountsCents: number }>;
   pendingApprovalsCount: number;
   pendingSyncCount: number;
   lastBackup: { created_at: string; status: string } | null;
   lastSyncAt: string | null;
-  recentSales: Array<{ id: string; bill_number: string; cashier_name: string; grand_total_cents: number; payment_method: string; created_at: string }>;
+  recentSales: Array<{ id: string; bill_number: string; cashier_name: string; grand_total_cents: number; payment_method: string; payment_status: string; created_at: string }>;
 }
 
 export const AdminDashboardPage: React.FC = () => {
@@ -47,13 +46,12 @@ export const AdminDashboardPage: React.FC = () => {
     void window.frencyApi.ops.getDashboard(session.token).then((d) => setData(d as unknown as DashboardData));
   }, [session?.token]);
 
-  if (!data) {
-    return <div className="p-8 text-sm text-slate-500">Loading Frency World business metrics...</div>;
-  }
+  if (!data) return <div className="p-8 text-sm text-slate-500">Loading Frency World business metrics...</div>;
 
-  const chartData = data.bestProducts.map((b) => ({
-    name: b.name.slice(0, 14),
-    Revenue: Math.round(b.revenueCents / 100),
+  const monthlyChartData = (data.last3Months?.monthly || []).map((m) => ({
+    month: m.month,
+    Sales: Math.round(m.salesCents / 100),
+    Profit: m.grossProfitCents !== null ? Math.round(m.grossProfitCents / 100) : 0,
   }));
 
   return (
@@ -63,25 +61,20 @@ export const AdminDashboardPage: React.FC = () => {
           <h1 className="text-2xl font-extrabold text-[#172554]">Admin Business Overview</h1>
           <p className="text-xs text-slate-500">Real-time figures from local primary SQLite database</p>
         </div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveRoute('pos')}
-            className="rounded-lg bg-[#DB2777] px-4 py-2 text-xs font-bold text-white"
-          >
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => setActiveRoute('pos')} className="rounded-lg bg-[#DB2777] px-4 py-2 text-xs font-bold text-white">
             Open POS Terminal
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveRoute('reports')}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-[#172554]"
-          >
-            View All Reports
+          <button type="button" onClick={() => setActiveRoute('sales_history')} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-[#172554]">
+            <History className="h-3.5 w-3.5" /> Sales History (3M)
+          </button>
+          <button type="button" onClick={() => setActiveRoute('reports')} className="rounded-lg bg-[#172554] px-4 py-2 text-xs font-bold text-white">
+            3-Month Reports
           </button>
         </div>
       </div>
 
-      {/* Primary Financial KPIs */}
+      {/* Primary KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <StatCard
           label="Today's Sales"
@@ -91,9 +84,9 @@ export const AdminDashboardPage: React.FC = () => {
           icon={<TrendingUp className="h-5 w-5" />}
         />
         <StatCard
-          label="Monthly Sales & Gross Profit"
+          label="This Month / Last 3 Months"
           value={formatLkr(data.month.salesCents)}
-          sub={`Gross: ${formatLkr(data.month.profitCents)} · Net: ${formatLkr(data.netProfitMonthCents)}`}
+          sub={`3-Month Total: ${formatLkr(data.last3Months?.totalSalesCents ?? 0)} (${data.last3Months?.totalBills ?? 0} bills)`}
           tone="success"
           icon={<Wallet className="h-5 w-5" />}
         />
@@ -105,61 +98,54 @@ export const AdminDashboardPage: React.FC = () => {
           icon={<Boxes className="h-5 w-5" />}
         />
         <StatCard
-          label="Stock Alerts & Approvals"
-          value={`${data.inventory.lowStockCount + data.inventory.outOfStockCount} Alerts`}
-          sub={`Out of stock: ${data.inventory.outOfStockCount} · Pending counts: ${data.pendingApprovalsCount}`}
-          tone={data.inventory.outOfStockCount > 0 ? 'danger' : 'warning'}
+          label="Alerts & Overdue Credit"
+          value={`${data.inventory.lowStockCount + data.inventory.outOfStockCount} Stock · ${data.overdueCreditCount} Overdue`}
+          sub={`Out: ${data.inventory.outOfStockCount} · Credit Due: ${formatLkr(data.customerOutstandingCents)}`}
+          tone={data.inventory.outOfStockCount > 0 || data.overdueCreditCount > 0 ? 'danger' : 'warning'}
           icon={<AlertTriangle className="h-5 w-5" />}
         />
       </div>
 
-      {/* Secondary Operational KPIs */}
+      {/* Secondary KPIs */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <div className="rounded-xl bg-white p-3.5 border border-slate-200">
-          <div className="text-[11px] font-semibold text-slate-500">Weekly Sales</div>
-          <div className="text-base font-bold text-slate-900 mt-0.5 tabular-nums">{formatLkr(data.week.salesCents)}</div>
+          <div className="text-[11px] font-semibold text-slate-500">Month Net Profit</div>
+          <div className="text-base font-bold text-[#16A34A] mt-0.5 tabular-nums">{formatLkr(data.netProfitMonthCents)}</div>
         </div>
         <div className="rounded-xl bg-white p-3.5 border border-slate-200">
           <div className="text-[11px] font-semibold text-slate-500">Month Expenses</div>
           <div className="text-base font-bold text-[#DC2626] mt-0.5 tabular-nums">{formatLkr(data.expensesMonthCents)}</div>
         </div>
         <div className="rounded-xl bg-white p-3.5 border border-slate-200">
-          <div className="text-[11px] font-semibold text-slate-500">Customer Credit Due</div>
-          <div className="text-base font-bold text-[#D97706] mt-0.5 tabular-nums">{formatLkr(data.customerOutstandingCents)}</div>
+          <div className="text-[11px] font-semibold text-slate-500">Month Credit Collected</div>
+          <div className="text-base font-bold text-[#172554] mt-0.5 tabular-nums">{formatLkr(data.creditCollectedMonthCents)}</div>
         </div>
         <div className="rounded-xl bg-white p-3.5 border border-slate-200">
-          <div className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
-            <HardDrive className="h-3.5 w-3.5" /> Last Backup
-          </div>
-          <div className="text-xs font-bold text-slate-800 mt-1">
-            {data.lastBackup ? new Date(data.lastBackup.created_at).toLocaleString() : 'No backup yet'}
-          </div>
+          <div className="text-[11px] font-semibold text-slate-500 flex items-center gap-1"><HardDrive className="h-3.5 w-3.5" /> Last Backup</div>
+          <div className="text-xs font-bold text-slate-800 mt-1">{data.lastBackup ? new Date(data.lastBackup.created_at).toLocaleString() : 'No backup yet'}</div>
         </div>
         <div className="rounded-xl bg-white p-3.5 border border-slate-200">
-          <div className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
-            <Cloud className="h-3.5 w-3.5" /> Cloud Sync
-          </div>
-          <div className="text-xs font-bold text-slate-800 mt-1">
-            {isOnline ? 'PC Online' : 'PC Offline'} · {data.pendingSyncCount} pending
-          </div>
+          <div className="text-[11px] font-semibold text-slate-500 flex items-center gap-1"><Cloud className="h-3.5 w-3.5" /> Cloud Sync</div>
+          <div className="text-xs font-bold text-slate-800 mt-1">{isOnline ? 'PC Online' : 'PC Offline'} · {data.pendingSyncCount} pending</div>
         </div>
       </div>
 
-      {/* Charts & Tables */}
+      {/* Charts & Recent Sales */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="rounded-xl bg-white p-4 border border-slate-200 shadow-sm">
-          <h2 className="text-sm font-bold text-[#172554] mb-3">Best-Selling Products (LKR)</h2>
-          {chartData.length === 0 ? (
-            <p className="text-xs text-slate-400 py-12 text-center">Complete sales to see top products.</p>
+          <h2 className="text-sm font-bold text-[#172554] mb-3">Last 3 Months Sales vs Gross Profit (LKR)</h2>
+          {monthlyChartData.length === 0 ? (
+            <p className="text-xs text-slate-400 py-12 text-center">Complete sales to view monthly comparison.</p>
           ) : (
             <div className="h-60">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData}>
+                <BarChart data={monthlyChartData}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                  <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                  <XAxis dataKey="month" tick={{ fontSize: 11 }} />
                   <YAxis tick={{ fontSize: 11 }} />
                   <Tooltip />
-                  <Bar dataKey="Revenue" fill="#172554" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Sales" fill="#172554" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Profit" fill="#DB2777" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -168,32 +154,28 @@ export const AdminDashboardPage: React.FC = () => {
 
         <div className="rounded-xl bg-white p-4 border border-slate-200 shadow-sm">
           <h2 className="text-sm font-bold text-[#172554] mb-3">Recent Sales</h2>
-          {data.recentSales.length === 0 ? (
-            <p className="text-xs text-slate-400 py-12 text-center">No sales recorded yet.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-500 text-left">
-                    <th className="py-2">Bill No</th>
-                    <th className="py-2">Cashier</th>
-                    <th className="py-2">Method</th>
-                    <th className="py-2 text-right">Amount</th>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500 text-left">
+                  <th className="py-2">Bill No</th>
+                  <th className="py-2">Cashier</th>
+                  <th className="py-2">Payment</th>
+                  <th className="py-2 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {data.recentSales.map((s) => (
+                  <tr key={s.id}>
+                    <td className="py-2 font-bold text-[#172554]">{s.bill_number}</td>
+                    <td className="py-2">{s.cashier_name}</td>
+                    <td className="py-2">{s.payment_method} ({s.payment_status})</td>
+                    <td className="py-2 text-right font-bold tabular-nums">{formatLkr(s.grand_total_cents)}</td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {data.recentSales.map((s) => (
-                    <tr key={s.id}>
-                      <td className="py-2 font-bold text-[#172554]">{s.bill_number}</td>
-                      <td className="py-2">{s.cashier_name}</td>
-                      <td className="py-2">{s.payment_method}</td>
-                      <td className="py-2 text-right font-bold tabular-nums">{formatLkr(s.grand_total_cents)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 

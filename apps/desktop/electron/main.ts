@@ -19,6 +19,7 @@ import { OperationsService } from './services/operationsService';
 import { PrinterService } from './services/printerService';
 import { BackupService } from './services/backupService';
 import { SyncService } from './services/syncService';
+import { UpdateService } from './services/updateService';
 
 let mainWindow: BrowserWindow | null = null;
 let db: LocalDatabase;
@@ -29,6 +30,7 @@ let operationsService: OperationsService;
 let printerService: PrinterService;
 let backupService: BackupService;
 let syncService: SyncService;
+let updateService: UpdateService;
 let dbIntegrityResult: { ok: boolean; message: string } = { ok: true, message: 'ok' };
 
 function initializeBackend() {
@@ -51,9 +53,17 @@ function initializeBackend() {
   backupService = new BackupService(db, defaultBackupDir, async () => {
     initializeBackend();
   });
+  updateService = new UpdateService(db, backupService, () => mainWindow);
+  updateService.setHooks({
+    onTelemetrySync: (telemetry) => {
+      syncService.setUpdateTelemetry(telemetry);
+      syncService.scheduleImmediateSync();
+    },
+  });
 
   backupService.startScheduler();
   syncService.start();
+  updateService.start();
 }
 
 function createMainWindow() {
@@ -177,14 +187,30 @@ function registerIpcHandlers() {
     syncService.scheduleImmediateSync();
     return res;
   });
-  ipcMain.handle('inv:listCategories', (_e, token: string) => {
+  ipcMain.handle('inv:listCategories', (_e, token: string, includeArchived?: boolean) => {
     authService.getSession(token);
-    return inventoryService.listCategories();
+    return inventoryService.listCategories(Boolean(includeArchived));
   });
-  ipcMain.handle('inv:upsertCategory', (_e, token: string, name: string, nameSi: string) => {
+  ipcMain.handle('inv:upsertCategory', (_e, token: string, payload: unknown) => {
     authService.requirePermission(token, 'inventory.manage');
-    inventoryService.upsertCategory(name, nameSi);
-    return inventoryService.listCategories();
+    const res =
+      typeof payload === 'string'
+        ? inventoryService.upsertCategory({ name: payload })
+        : inventoryService.upsertCategory(payload as Parameters<typeof inventoryService.upsertCategory>[0]);
+    syncService.scheduleImmediateSync();
+    return res;
+  });
+  ipcMain.handle('inv:archiveCategory', (_e, token: string, id: string, archive: boolean) => {
+    authService.requirePermission(token, 'inventory.manage');
+    inventoryService.archiveCategory(id, archive);
+    syncService.scheduleImmediateSync();
+    return inventoryService.listCategories(true);
+  });
+  ipcMain.handle('inv:reassignCategoryProducts', (_e, token: string, fromId: string, toId: string | null) => {
+    authService.requirePermission(token, 'inventory.manage');
+    const changed = inventoryService.reassignCategoryProducts(fromId, toId);
+    syncService.scheduleImmediateSync();
+    return changed;
   });
   ipcMain.handle('inv:listBrands', (_e, token: string) => {
     authService.getSession(token);
@@ -332,6 +358,10 @@ function registerIpcHandlers() {
     authService.requirePermission(token, 'pos.history.view');
     return billingService.getSaleById(saleId);
   });
+  ipcMain.handle('pos:getSaleAuditHistory', (_e, token: string, saleId: string) => {
+    authService.requirePermission(token, 'pos.history.view');
+    return billingService.getSaleAuditHistory(saleId);
+  });
   ipcMain.handle('pos:saveDraft', (_e, token: string, counterNumber: string, payload) => {
     const session = authService.getSession(token);
     billingService.saveDraft(session.user.id, counterNumber, payload);
@@ -364,10 +394,40 @@ function registerIpcHandlers() {
     authService.requirePermission(token, 'customers.manage');
     return operationsService.upsertCustomer(payload);
   });
-  ipcMain.handle('ops:recordCustomerPayment', (_e, token: string, customerId: string, amountCents: number, method: string, ref: string) => {
-    const session = authService.requirePermission(token, 'customers.manage');
-    operationsService.recordCustomerPayment(session.user, customerId, amountCents, method, ref);
-    return true;
+  ipcMain.handle(
+    'ops:recordCustomerPayment',
+    (
+      _e,
+      token: string,
+      customerId: string,
+      amountCents: number,
+      method: 'CASH' | 'CARD' | 'BANK_TRANSFER',
+      ref: string,
+      saleId?: string | null,
+      notes?: string
+    ) => {
+      const session = authService.requirePermission(token, 'customers.manage');
+      const rec = operationsService.recordCustomerPayment(session.user, customerId, amountCents, method, ref, saleId, notes);
+      syncService.scheduleImmediateSync();
+      return rec;
+    }
+  );
+  ipcMain.handle('ops:listCustomerPayments', (_e, token: string, customerId?: string) => {
+    authService.getSession(token);
+    return operationsService.listCustomerPayments(customerId);
+  });
+  ipcMain.handle('ops:getCustomerStatement', (_e, token: string, customerId: string) => {
+    authService.getSession(token);
+    return operationsService.getCustomerStatement(customerId);
+  });
+  ipcMain.handle('ops:getCreditAging', (_e, token: string) => {
+    authService.requirePermission(token, 'reports.view');
+    return operationsService.getCreditAging();
+  });
+  ipcMain.handle('ops:getRangeSummary', (_e, token: string, fromIso: string, toIso: string) => {
+    const session = authService.requirePermission(token, 'reports.view');
+    const includeConfidential = session.user.role === 'SUPER_ADMIN' || session.user.role === 'SUPERVISOR';
+    return operationsService.getRangeFinancialSummary(fromIso, toIso, includeConfidential);
   });
   ipcMain.handle('ops:listSuppliers', (_e, token: string) => {
     authService.getSession(token);
@@ -409,12 +469,12 @@ function registerIpcHandlers() {
     return operationsService.listExpenses();
   });
   ipcMain.handle('ops:getDashboard', (_e, token: string) => {
-    authService.getSession(token);
-    return operationsService.getDashboardMetrics();
+    const session = authService.getSession(token);
+    return operationsService.getDashboardMetrics(session.user);
   });
   ipcMain.handle('ops:runReport', (_e, token: string, reportType: string, fromIso: string, toIso: string) => {
-    authService.requirePermission(token, 'reports.view');
-    return operationsService.runReport(reportType, fromIso, toIso);
+    const session = authService.requirePermission(token, 'reports.view');
+    return operationsService.runReport(reportType, fromIso, toIso, session.user);
   });
   ipcMain.handle('ops:exportReport', async (_e, token: string, title: string, rows: Record<string, unknown>[], format: 'csv' | 'xlsx') => {
     authService.requirePermission(token, 'reports.export');
@@ -451,9 +511,124 @@ function registerIpcHandlers() {
         paperSize: options?.paperSize || settings.defaultPaperSize,
         printerName: options?.printerName ?? settings.defaultReceiptPrinter,
         copies: options?.copies ?? settings.receiptCopies,
-        silent: options?.silent,
+        silent: options?.silent ?? settings.silentPrintReceipt,
         openCashDrawer: options?.openCashDrawer ?? (sale.paymentMethod === 'CASH' && settings.openCashDrawerOnCash),
+        autoCut: settings.autoCutReceipt,
       }
+    );
+  });
+  ipcMain.handle('hw:printTestThermal', async (_e, token: string, paperSize?: '58mm' | '80mm') => {
+    const session = authService.getSession(token);
+    const settings = operationsService.getSettings();
+    const sz = paperSize || settings.defaultPaperSize;
+    const summaryHtml = (await import('@frency/shared')).renderThermalReceiptHtml(
+      {
+        settings,
+        sale: {
+          id: 'test',
+          billNumber: 'TEST-0001',
+          invoiceNumber: null,
+          status: 'COMPLETED',
+          paymentStatus: 'PAID',
+          paymentMethod: 'CASH',
+          counterNumber: settings.counterNumber,
+          cashierId: session.user.id,
+          cashierName: session.user.fullName,
+          shiftId: null,
+          customerId: null,
+          customerName: 'Printer Test',
+          customerPhone: null,
+          customerAddress: null,
+          subtotalCents: 25000,
+          itemDiscountCents: 2500,
+          billDiscountCents: 0,
+          totalDiscountCents: 2500,
+          taxAmountCents: 0,
+          grandTotalCents: 22500,
+          paidAmountCents: 22500,
+          outstandingCents: 0,
+          cashReceivedCents: 50000,
+          changeGivenCents: 27500,
+          totalCostCents: 0,
+          grossProfitCents: 0,
+          notes: null,
+          createdAt: new Date().toISOString(),
+          items: [
+            {
+              id: 't1',
+              saleId: 'test',
+              itemType: 'PRODUCT',
+              productId: null,
+              serviceId: null,
+              sku: 'TEST',
+              barcode: '200000000001',
+              name: `Printer Test Item (${sz})`,
+              nameSi: 'පරීක්ෂණ අයිතමය',
+              qty: 1,
+              unitPriceCents: 25000,
+              costPriceCents: 0,
+              originalAmountCents: 25000,
+              discountType: 'FIXED',
+              discountValue: 2500,
+              discountCents: 2500,
+              finalAmountCents: 22500,
+            },
+          ],
+          payments: [{ id: 'tp1', saleId: 'test', method: 'CASH', amountCents: 22500, reference: null, createdAt: new Date().toISOString() }],
+        },
+        language: settings.defaultLanguage,
+      },
+      sz
+    );
+    return printerService.printThermalHtmlDirect(summaryHtml, sz, settings.defaultReceiptPrinter, settings.silentPrintReceipt);
+  });
+  ipcMain.handle('hw:printCustomerPaymentThermal', async (_e, token: string, payment) => {
+    authService.getSession(token);
+    const settings = operationsService.getSettings();
+    return printerService.printCustomerPaymentThermal(
+      { settings, payment, language: settings.defaultLanguage },
+      settings.defaultPaperSize,
+      settings.defaultReceiptPrinter,
+      settings.silentPrintReceipt
+    );
+  });
+  ipcMain.handle('hw:generateCustomerPaymentPdf', async (_e, token: string, payment, saveAs?: boolean) => {
+    authService.getSession(token);
+    const settings = operationsService.getSettings();
+    let savePath: string | undefined;
+    if (saveAs) {
+      const res = await dialog.showSaveDialog(mainWindow!, {
+        defaultPath: `${payment.receiptNumber}.pdf`,
+        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+      });
+      if (res.canceled || !res.filePath) return null;
+      savePath = res.filePath;
+    }
+    return printerService.generateCustomerPaymentPdf({ settings, payment, language: settings.defaultLanguage }, savePath);
+  });
+  ipcMain.handle('hw:printThermalDailySummary', async (_e, token: string, fromIso: string, toIso: string) => {
+    const session = authService.requirePermission(token, 'reports.view');
+    const settings = operationsService.getSettings();
+    const sum = operationsService.getRangeFinancialSummary(fromIso, toIso, false);
+    return printerService.printThermalDailySummary(
+      {
+        settings,
+        dateLabel: `${fromIso.slice(0, 10)} to ${toIso.slice(0, 10)}`,
+        printedBy: session.user.fullName,
+        totalBills: Number(sum.totalBills),
+        totalSalesCents: Number(sum.totalSalesCents),
+        totalDiscountsCents: Number(sum.totalDiscountsCents),
+        cashSalesCents: Number(sum.cashSalesCents),
+        cardSalesCents: Number(sum.cardSalesCents),
+        bankSalesCents: Number(sum.bankSalesCents),
+        creditIssuedCents: Number(sum.creditIssuedCents),
+        creditCollectedCents: Number(sum.creditCollectedCents),
+        expensesCents: Number(sum.expensesCents),
+        refundsCents: Number(sum.refundsCents),
+      },
+      settings.defaultPaperSize,
+      settings.defaultReceiptPrinter,
+      settings.silentPrintReceipt
     );
   });
   ipcMain.handle('hw:generateInvoicePdf', async (_e, token: string, saleId: string, saveAs?: boolean) => {
@@ -557,6 +732,34 @@ function registerIpcHandlers() {
     authService.requirePermission(token, 'sync.manage');
     return syncService.signInCloudOwner(email, password);
   });
+
+  // Software Updates
+  ipcMain.handle('upd:getState', (_e, token: string) => {
+    authService.getSession(token);
+    return updateService.getState();
+  });
+  ipcMain.handle('upd:checkNow', (_e, token: string) => {
+    authService.getSession(token);
+    return updateService.checkForUpdates('manual');
+  });
+  ipcMain.handle('upd:download', (_e, token: string) => {
+    authService.requirePermission(token, 'settings.manage');
+    return updateService.downloadUpdate();
+  });
+  ipcMain.handle('upd:installNow', async (_e, token: string) => {
+    authService.requirePermission(token, 'settings.manage');
+    await updateService.installUpdateSafely();
+    return true;
+  });
+  ipcMain.handle('upd:updatePrefs', (_e, token: string, patch) => {
+    authService.requirePermission(token, 'settings.manage');
+    return updateService.updatePrefs(patch);
+  });
+  ipcMain.handle('upd:setActiveOperationBusy', (_e, token: string, busy: boolean) => {
+    authService.getSession(token);
+    updateService.setActiveOperationBusy(busy);
+    return true;
+  });
 }
 
 app.whenReady().then(() => {
@@ -570,6 +773,7 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  updateService?.stop();
   backupService?.stopScheduler();
   syncService?.stop();
   db?.close();

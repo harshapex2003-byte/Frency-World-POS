@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { Product, ServiceItem, UserSummary } from '@frency/shared';
+import type { Category, Product, ServiceItem, UserSummary } from '@frency/shared';
 import type { LocalDatabase } from '../db/sqliteAdapter';
 
 export class InventoryService {
@@ -493,17 +493,148 @@ export class InventoryService {
     }
   }
 
-  listCategories(): Array<{ id: string; name: string; nameSi: string }> {
-    return this.db
-      .prepare('SELECT * FROM categories ORDER BY name ASC')
-      .all()
-      .map((r) => ({ id: String(r.id), name: String(r.name), nameSi: String(r.name_si) }));
+  listCategories(includeArchived = false): Category[] {
+    const where = includeArchived ? '1=1' : 'c.is_archived = 0';
+    const rows = this.db
+      .prepare(
+        `SELECT c.*, pc.name as parent_name,
+          (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = 1) as product_count,
+          (SELECT COALESCE(SUM(p.stock_qty), 0) FROM products p WHERE p.category_id = c.id AND p.is_active = 1) as total_stock_qty,
+          (SELECT COALESCE(SUM(p.stock_qty * p.purchase_price_cents), 0) FROM products p WHERE p.category_id = c.id AND p.is_active = 1) as stock_valuation_cents
+         FROM categories c
+         LEFT JOIN categories pc ON pc.id = c.parent_id
+         WHERE ${where}
+         ORDER BY c.display_order ASC, c.name ASC`
+      )
+      .all();
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      nameSi: String(r.name_si || ''),
+      parentId: r.parent_id ? String(r.parent_id) : null,
+      parentName: r.parent_name ? String(r.parent_name) : null,
+      icon: String(r.icon || 'Tag'),
+      color: String(r.color || '#172554'),
+      displayOrder: Number(r.display_order || 0),
+      isActive: Number(r.is_active ?? 1) === 1,
+      isArchived: Number(r.is_archived ?? 0) === 1,
+      productCount: Number(r.product_count ?? 0),
+      totalStockQty: Number(r.total_stock_qty ?? 0),
+      stockValuationCents: Number(r.stock_valuation_cents ?? 0),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at || r.created_at),
+    }));
   }
 
-  upsertCategory(name: string, nameSi = ''): void {
+  upsertCategory(input: {
+    id?: string;
+    name: string;
+    nameSi?: string;
+    parentId?: string | null;
+    icon?: string;
+    color?: string;
+    displayOrder?: number;
+    isActive?: boolean;
+    isArchived?: boolean;
+  }): Category[] {
+    const cleanName = input.name.trim();
+    if (!cleanName) throw new Error('Category name is required.');
+    const id = input.id || crypto.randomUUID();
+    const now = new Date().toISOString();
+
+    const dup = this.db
+      .prepare('SELECT id FROM categories WHERE LOWER(name) = LOWER(?) AND id != ?')
+      .get(cleanName, id);
+    if (dup) throw new Error(`Category "${cleanName}" already exists.`);
+
+    // Prevent circular parent hierarchy
+    let cursor = input.parentId || null;
+    while (cursor) {
+      if (cursor === id) throw new Error('Circular parent category relationship is not allowed.');
+      const p = this.db.prepare('SELECT parent_id FROM categories WHERE id = ?').get(cursor);
+      cursor = p?.parent_id ? String(p.parent_id) : null;
+    }
+
+    const existing = this.db.prepare('SELECT id FROM categories WHERE id = ?').get(id);
+    this.db.transaction(() => {
+      if (existing) {
+        this.db
+          .prepare(
+            `UPDATE categories SET name = ?, name_si = ?, parent_id = ?, icon = ?, color = ?, display_order = ?, is_active = ?, is_archived = ?, updated_at = ?
+             WHERE id = ?`
+          )
+          .run(
+            cleanName,
+            (input.nameSi || '').trim(),
+            input.parentId || null,
+            input.icon || 'Tag',
+            input.color || '#172554',
+            input.displayOrder ?? 0,
+            input.isActive !== false ? 1 : 0,
+            input.isArchived ? 1 : 0,
+            now,
+            id
+          );
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO categories (id, name, name_si, parent_id, icon, color, display_order, is_active, is_archived, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            id,
+            cleanName,
+            (input.nameSi || '').trim(),
+            input.parentId || null,
+            input.icon || 'Tag',
+            input.color || '#172554',
+            input.displayOrder ?? 0,
+            input.isActive !== false ? 1 : 0,
+            input.isArchived ? 1 : 0,
+            now,
+            now
+          );
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'CATEGORY', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          id,
+          JSON.stringify({
+            id,
+            name: cleanName,
+            name_si: (input.nameSi || '').trim(),
+            parent_id: input.parentId || null,
+            icon: input.icon || 'Tag',
+            color: input.color || '#172554',
+            display_order: input.displayOrder ?? 0,
+            is_active: input.isActive !== false,
+            is_archived: Boolean(input.isArchived),
+            updated_at: now,
+          }),
+          now
+        );
+    });
+    return this.listCategories(true);
+  }
+
+  reassignCategoryProducts(fromCategoryId: string, toCategoryId: string | null): number {
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare('UPDATE products SET category_id = ?, updated_at = ? WHERE category_id = ?')
+      .run(toCategoryId, now, fromCategoryId);
+    return res.changes;
+  }
+
+  archiveCategory(id: string, archive: boolean): void {
+    const now = new Date().toISOString();
     this.db
-      .prepare('INSERT OR IGNORE INTO categories (id, name, name_si, created_at) VALUES (?, ?, ?, ?)')
-      .run(crypto.randomUUID(), name.trim(), nameSi.trim(), new Date().toISOString());
+      .prepare('UPDATE categories SET is_archived = ?, is_active = ?, updated_at = ? WHERE id = ?')
+      .run(archive ? 1 : 0, archive ? 0 : 1, now, id);
   }
 
   listBrands(): Array<{ id: string; name: string }> {

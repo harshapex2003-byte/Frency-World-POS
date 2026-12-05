@@ -19,6 +19,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useApp, type NavRoute } from '../context/AppContext';
+import type { UpdateStateDto } from '../types/ipc';
 import { FrencyLogo } from './UiPrimitives';
 
 interface NavItem {
@@ -47,6 +48,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   const [nowText, setNowText] = useState('');
   const [unlockPin, setUnlockPin] = useState('');
+  const [updateState, setUpdateState] = useState<UpdateStateDto | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
 
   useEffect(() => {
     const tick = () => {
@@ -62,6 +65,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     const id = setInterval(tick, 15000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (!session?.token) return;
+    void window.frencyApi.updates.getState(session.token).then(setUpdateState).catch(() => undefined);
+    const unsub = window.frencyApi.updates.onStateChanged((st) => setUpdateState(st));
+    return unsub;
+  }, [session?.token]);
 
   if (!session) return <>{children}</>;
 
@@ -193,7 +203,65 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </aside>
 
         {/* Main View */}
-        <main className="flex-1 overflow-y-auto p-4">{children}</main>
+        <main className="flex-1 overflow-y-auto p-4">
+          {updateState?.updateAvailable && !updateDismissed && can('settings.manage') && (
+            <div className="mb-3 rounded-xl bg-[#172554] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shadow">
+              <div>
+                <strong>
+                  {language === 'si'
+                    ? `නව මෘදුකාංග යාවත්කාලීනයක් ඇත (v${updateState.latestVersion})`
+                    : `New Update Available (v${updateState.latestVersion} · Current v${updateState.currentVersion})`}
+                </strong>
+                {updateState.downloadStatus === 'DOWNLOADING' && (
+                  <span className="ml-2 text-emerald-300">Downloading {updateState.downloadProgressPercent}%...</span>
+                )}
+                {updateState.downloadStatus === 'DOWNLOADED' && (
+                  <span className="ml-2 text-emerald-300">Ready to install safely</span>
+                )}
+              </div>
+              <div className="flex gap-2">
+                {updateState.downloadStatus !== 'DOWNLOADED' ? (
+                  <button
+                    type="button"
+                    onClick={() => void window.frencyApi.updates.download(session.token)}
+                    className="rounded-lg bg-[#DB2777] px-3 py-1 font-bold"
+                  >
+                    Download &amp; Update
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await window.frencyApi.updates.installNow(session.token);
+                      } catch (err) {
+                        notify('warning', err instanceof Error ? err.message : 'Cannot restart during active bill');
+                      }
+                    }}
+                    className="rounded-lg bg-[#16A34A] px-3 py-1 font-bold"
+                  >
+                    Install &amp; Restart Safely
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void window.frencyApi.updates.updatePrefs(session.token, { installAfterClosing: true })}
+                  className="rounded-lg bg-white/15 px-2.5 py-1 font-semibold"
+                >
+                  Install After Closing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUpdateDismissed(true)}
+                  className="rounded-lg bg-white/10 px-2.5 py-1"
+                >
+                  Remind Me Later
+                </button>
+              </div>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
 
       {/* Screen Lock Modal */}

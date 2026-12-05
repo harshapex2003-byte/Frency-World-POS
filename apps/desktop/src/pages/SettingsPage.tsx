@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import type { BusinessSettings } from '@frency/shared';
-import { Cloud, RefreshCw, Upload } from 'lucide-react';
+import { Cloud, Download, RefreshCw, Upload } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import type { UpdateStateDto } from '../types/ipc';
 
 export const SettingsPage: React.FC = () => {
   const { session, settings, syncStatus, refreshSettings, refreshSync, notify } = useApp();
@@ -11,11 +12,15 @@ export const SettingsPage: React.FC = () => {
   const [appInfo, setAppInfo] = useState<{ version: string; dbPath: string; integrity: { ok: boolean; message: string } } | null>(null);
   const [cloudEmail, setCloudEmail] = useState('');
   const [cloudPassword, setCloudPassword] = useState('');
+  const [updateState, setUpdateState] = useState<UpdateStateDto | null>(null);
 
   useEffect(() => {
     if (settings) setForm(settings);
     void window.frencyApi.getAppInfo().then(setAppInfo);
-  }, [settings]);
+    if (token) {
+      void window.frencyApi.updates.getState(token).then(setUpdateState).catch(() => undefined);
+    }
+  }, [settings, token]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,6 +173,96 @@ export const SettingsPage: React.FC = () => {
         </div>
         {syncStatus?.lastError && <p className="text-[#DC2626] font-semibold">Last Sync Error: {syncStatus.lastError}</p>}
       </div>
+
+      {/* Software Updates (Admin Controlled) */}
+      {updateState && (
+        <div className="rounded-xl bg-white border border-slate-200 p-5 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-[#172554]">Automatic Software Updates (Windows Installer)</h2>
+              <p className="text-slate-500">
+                Current: <strong>v{updateState.currentVersion}</strong> · Latest: <strong>{updateState.latestVersion ? `v${updateState.latestVersion}` : 'Unknown'}</strong> · Status: <strong>{updateState.installStatus}</strong>
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const st = await window.frencyApi.updates.checkNow(token);
+                  setUpdateState(st);
+                  notify('info', st.lastError || (st.updateAvailable ? `Update v${st.latestVersion} available!` : 'You are up to date.'));
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#172554] px-3 py-2 font-bold text-white"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Check for Updates
+              </button>
+              {updateState.updateAvailable && updateState.downloadStatus !== 'DOWNLOADED' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const st = await window.frencyApi.updates.download(token);
+                      setUpdateState(st);
+                    } catch (err) {
+                      notify('error', err instanceof Error ? err.message : 'Download failed');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#DB2777] px-3 py-2 font-bold text-white"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download &amp; Update
+                </button>
+              )}
+              {updateState.downloadStatus === 'DOWNLOADED' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await window.frencyApi.updates.installNow(token);
+                    } catch (err) {
+                      notify('warning', err instanceof Error ? err.message : 'Active billing protection blocked restart');
+                    }
+                  }}
+                  className="rounded-lg bg-[#16A34A] px-3 py-2 font-bold text-white"
+                >
+                  Install &amp; Restart Safely
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-5 pt-2 border-t border-slate-100">
+            <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={updateState.autoCheckEnabled}
+                onChange={async (e) => setUpdateState(await window.frencyApi.updates.updatePrefs(token, { autoCheckEnabled: e.target.checked }))}
+              />
+              Automatic Update Checks (Startup + Every 5 min)
+            </label>
+            <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={updateState.autoDownloadEnabled}
+                onChange={async (e) => setUpdateState(await window.frencyApi.updates.updatePrefs(token, { autoDownloadEnabled: e.target.checked }))}
+              />
+              Automatic Background Download
+            </label>
+            <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={updateState.installAfterClosing}
+                onChange={async (e) => setUpdateState(await window.frencyApi.updates.updatePrefs(token, { installAfterClosing: e.target.checked }))}
+              />
+              Install After Closing POS
+            </label>
+          </div>
+
+          {updateState.releaseNotes && (
+            <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 whitespace-pre-wrap">{updateState.releaseNotes}</div>
+          )}
+          {updateState.lastError && <p className="text-[#DC2626] font-semibold">Update Log: {updateState.lastError}</p>}
+        </div>
+      )}
 
       {/* System Diagnostics */}
       {appInfo && (

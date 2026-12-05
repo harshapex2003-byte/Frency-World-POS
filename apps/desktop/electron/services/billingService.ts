@@ -56,6 +56,27 @@ export class BillingService {
       throw new Error('Customer selection is required for credit or partially paid bills.');
     }
 
+    let computedDueDate: string | null = input.dueDate ?? null;
+    if (settlement.outstandingCents > 0 && input.customerId) {
+      const cust = this.db
+        .prepare('SELECT credit_limit_cents, credit_period_days, outstanding_balance_cents FROM customers WHERE id = ?')
+        .get(input.customerId);
+      if (!cust) throw new Error('Selected customer not found.');
+      const limitCents = Number(cust.credit_limit_cents || 0);
+      const projectedBalance = Number(cust.outstanding_balance_cents || 0) + settlement.outstandingCents;
+      if (limitCents > 0 && projectedBalance > limitCents && !input.creditApprovedByUserId && actor.role === 'CASHIER') {
+        throw new Error(
+          `Customer credit limit exceeded (Projected: ${(projectedBalance / 100).toFixed(2)} LKR > Limit: ${(limitCents / 100).toFixed(2)} LKR). Supervisor/Admin PIN override required.`
+        );
+      }
+      if (!computedDueDate) {
+        const days = Math.max(1, Number(cust.credit_period_days || 30));
+        const d = new Date();
+        d.setDate(d.getDate() + days);
+        computedDueDate = d.toISOString().slice(0, 10);
+      }
+    }
+
     const now = new Date().toISOString();
     const saleId = input.id || crypto.randomUUID();
     const year = new Date().getFullYear();
@@ -93,8 +114,8 @@ export class BillingService {
             cashier_id, cashier_name, shift_id, customer_id, customer_name, customer_phone, customer_address,
             subtotal_cents, item_discount_cents, bill_discount_cents, total_discount_cents, tax_amount_cents,
             grand_total_cents, paid_amount_cents, outstanding_cents, cash_received_cents, change_given_cents,
-            total_cost_cents, gross_profit_cents, notes, created_at
-          ) VALUES (?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            total_cost_cents, gross_profit_cents, due_date, notes, created_at
+          ) VALUES (?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           saleId,
@@ -122,6 +143,7 @@ export class BillingService {
           settlement.changeGivenCents,
           calc.totalCostCents,
           calc.grossProfitCents,
+          computedDueDate,
           input.notes ?? null,
           now
         );
@@ -244,6 +266,30 @@ export class BillingService {
         this.db
           .prepare('UPDATE customers SET outstanding_balance_cents = outstanding_balance_cents + ?, updated_at = ? WHERE id = ?')
           .run(settlement.outstandingCents, now, input.customerId);
+        const custRow = this.db.prepare('SELECT * FROM customers WHERE id = ?').get(input.customerId);
+        if (custRow) {
+          this.db
+            .prepare(
+              `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+               VALUES (?, 'CUSTOMER', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+            )
+            .run(
+              crypto.randomUUID(),
+              input.customerId,
+              JSON.stringify({
+                id: custRow.id,
+                name: custRow.name,
+                phone: custRow.phone,
+                address: custRow.address,
+                credit_limit_cents: Number(custRow.credit_limit_cents),
+                credit_period_days: Number(custRow.credit_period_days || 30),
+                outstanding_balance_cents: Number(custRow.outstanding_balance_cents),
+                is_active: Number(custRow.is_active) === 1,
+                updated_at: now,
+              }),
+              now
+            );
+        }
       }
 
       if (invoiceNumber) {
@@ -455,6 +501,12 @@ export class BillingService {
     if (!row) throw new Error('Sale not found.');
     const itemRows = this.db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(saleId);
     const payRows = this.db.prepare('SELECT * FROM payments WHERE sale_id = ?').all(saleId);
+    const printRow = this.db
+      .prepare('SELECT status FROM print_history WHERE sale_id = ? ORDER BY created_at DESC LIMIT 1')
+      .get(saleId);
+    const syncRow = this.db
+      .prepare("SELECT status FROM sync_outbox WHERE entity_type = 'SALE' AND entity_id = ? ORDER BY created_at DESC LIMIT 1")
+      .get(saleId);
 
     return {
       id: String(row.id),
@@ -483,6 +535,9 @@ export class BillingService {
       changeGivenCents: Number(row.change_given_cents),
       totalCostCents: Number(row.total_cost_cents),
       grossProfitCents: Number(row.gross_profit_cents),
+      dueDate: row.due_date ? String(row.due_date) : null,
+      printStatus: printRow ? String(printRow.status) : 'NOT_PRINTED',
+      syncStatus: syncRow ? String(syncRow.status) : 'PENDING',
       notes: row.notes ? String(row.notes) : null,
       createdAt: String(row.created_at),
       items: itemRows.map((i) => ({
@@ -515,7 +570,18 @@ export class BillingService {
     };
   }
 
-  listSales(filters: { from?: string; to?: string; search?: string; limit?: number; offset?: number } = {}): {
+  listSales(
+    filters: {
+      from?: string;
+      to?: string;
+      search?: string;
+      paymentMethod?: string;
+      paymentStatus?: string;
+      customerId?: string;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ): {
     rows: SaleRecord[];
     total: number;
   } {
@@ -529,10 +595,25 @@ export class BillingService {
       clauses.push('created_at <= ?');
       params.push(filters.to);
     }
+    if (filters.paymentMethod) {
+      clauses.push('payment_method = ?');
+      params.push(filters.paymentMethod);
+    }
+    if (filters.paymentStatus) {
+      clauses.push('payment_status = ?');
+      params.push(filters.paymentStatus);
+    }
+    if (filters.customerId) {
+      clauses.push('customer_id = ?');
+      params.push(filters.customerId);
+    }
     if (filters.search) {
-      clauses.push('(bill_number LIKE ? OR invoice_number LIKE ? OR customer_name LIKE ? OR cashier_name LIKE ?)');
+      clauses.push(
+        `(bill_number LIKE ? OR invoice_number LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR cashier_name LIKE ?
+          OR EXISTS (SELECT 1 FROM sale_items si WHERE si.sale_id = sales.id AND (si.name LIKE ? OR si.barcode LIKE ? OR si.sku LIKE ?)))`
+      );
       const q = `%${filters.search}%`;
-      params.push(q, q, q, q);
+      params.push(q, q, q, q, q, q, q, q);
     }
     const where = clauses.join(' AND ');
     const countRow = this.db.prepare(`SELECT COUNT(*) as cnt FROM sales WHERE ${where}`).get(...params);
@@ -548,6 +629,12 @@ export class BillingService {
       rows: saleRows.map((r) => this.getSaleById(String(r.id))),
       total,
     };
+  }
+
+  getSaleAuditHistory(saleId: string): Record<string, unknown>[] {
+    return this.db
+      .prepare('SELECT * FROM audit_logs WHERE entity_id = ? OR details_json LIKE ? ORDER BY created_at DESC')
+      .all(saleId, `%${saleId}%`);
   }
 
   saveDraft(cashierId: string, counterNumber: string, payload: unknown): void {

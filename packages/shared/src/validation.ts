@@ -81,6 +81,8 @@ export const SaleCommitSchema = z.object({
   ),
   cashReceivedCents: z.number().int().min(0),
   generateInvoice: z.boolean().default(false),
+  dueDate: z.string().nullable().optional(),
+  creditApprovedByUserId: z.string().nullable().optional(),
   notes: z.string().max(400).optional(),
   language: z.enum(['en', 'si']).optional(),
 });

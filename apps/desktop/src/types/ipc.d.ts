@@ -1,6 +1,8 @@
 import type {
   BusinessSettings,
+  Category,
   Customer,
+  CustomerPaymentRecord,
   Permission,
   Product,
   SaleRecord,
@@ -25,6 +27,27 @@ export interface SyncStatusDto {
   lastSyncAt: string | null;
   lastError: string | null;
   cloudAuthenticated: boolean;
+}
+
+export interface UpdateStateDto {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  downloadStatus: 'IDLE' | 'CHECKING' | 'AVAILABLE' | 'DOWNLOADING' | 'DOWNLOADED' | 'ERROR';
+  installStatus: 'UP_TO_DATE' | 'PENDING_INSTALL' | 'INSTALL_ON_EXIT' | 'INSTALLED' | 'FAILED';
+  downloadProgressPercent: number;
+  bytesPerSecond: number;
+  totalBytes: number;
+  releaseDate: string | null;
+  releaseNotes: string | null;
+  lastCheckedAt: string | null;
+  lastUpdatedAt: string | null;
+  lastError: string | null;
+  autoCheckEnabled: boolean;
+  autoDownloadEnabled: boolean;
+  installAfterClosing: boolean;
+  activeOperationBusy: boolean;
+  history: Array<{ version: string; status: string; timestamp: string; notes?: string }>;
 }
 
 export interface FrencyElectronApi {
@@ -57,8 +80,25 @@ export interface FrencyElectronApi {
     upsertProduct(token: string, payload: unknown): Promise<Product>;
     adjustStock(token: string, payload: unknown): Promise<boolean>;
     receivePurchase(token: string, payload: unknown): Promise<string>;
-    listCategories(token: string): Promise<Array<{ id: string; name: string; nameSi: string }>>;
-    upsertCategory(token: string, name: string, nameSi: string): Promise<Array<{ id: string; name: string; nameSi: string }>>;
+    listCategories(token: string, includeArchived?: boolean): Promise<Category[]>;
+    upsertCategory(
+      token: string,
+      payload:
+        | string
+        | {
+            id?: string;
+            name: string;
+            nameSi?: string;
+            parentId?: string | null;
+            icon?: string;
+            color?: string;
+            displayOrder?: number;
+            isActive?: boolean;
+            isArchived?: boolean;
+          }
+    ): Promise<Category[]>;
+    archiveCategory(token: string, id: string, archive: boolean): Promise<Category[]>;
+    reassignCategoryProducts(token: string, fromId: string, toId: string | null): Promise<number>;
     listBrands(token: string): Promise<Array<{ id: string; name: string }>>;
     upsertBrand(token: string, name: string): Promise<Array<{ id: string; name: string }>>;
     listServices(token: string): Promise<ServiceItem[]>;
@@ -79,6 +119,7 @@ export interface FrencyElectronApi {
     processReturn(token: string, payload: unknown): Promise<{ returnNumber: string; refundAmountCents: number }>;
     listSales(token: string, filters?: unknown): Promise<{ rows: SaleRecord[]; total: number }>;
     getSale(token: string, saleId: string): Promise<SaleRecord>;
+    getSaleAuditHistory(token: string, saleId: string): Promise<Record<string, unknown>[]>;
     saveDraft(token: string, counterNumber: string, payload: unknown): Promise<boolean>;
     loadDraft(token: string, counterNumber: string): Promise<unknown | null>;
     holdBill(token: string, customerId: string | null, customerName: string | null, payload: unknown): Promise<string>;
@@ -88,7 +129,22 @@ export interface FrencyElectronApi {
   ops: {
     listCustomers(token: string, search?: string): Promise<Customer[]>;
     upsertCustomer(token: string, payload: unknown): Promise<Customer>;
-    recordCustomerPayment(token: string, customerId: string, amountCents: number, method: string, ref: string): Promise<boolean>;
+    recordCustomerPayment(
+      token: string,
+      customerId: string,
+      amountCents: number,
+      method: 'CASH' | 'CARD' | 'BANK_TRANSFER',
+      ref: string,
+      saleId?: string | null,
+      notes?: string
+    ): Promise<CustomerPaymentRecord>;
+    listCustomerPayments(token: string, customerId?: string): Promise<CustomerPaymentRecord[]>;
+    getCustomerStatement(
+      token: string,
+      customerId: string
+    ): Promise<{ customer: Customer; openBills: Record<string, unknown>[]; payments: CustomerPaymentRecord[] }>;
+    getCreditAging(token: string): Promise<Record<string, unknown>[]>;
+    getRangeSummary(token: string, fromIso: string, toIso: string): Promise<Record<string, unknown>>;
     listSuppliers(token: string): Promise<Supplier[]>;
     upsertSupplier(token: string, payload: unknown): Promise<Supplier>;
     getActiveShift(token: string): Promise<Record<string, unknown> | null>;
@@ -106,6 +162,10 @@ export interface FrencyElectronApi {
   hardware: {
     listPrinters(token: string): Promise<Array<{ name: string; displayName: string; isDefault: boolean }>>;
     printThermal(token: string, saleId: string, options?: unknown): Promise<{ success: boolean; error?: string }>;
+    printTestThermal(token: string, paperSize?: '58mm' | '80mm'): Promise<{ success: boolean; error?: string }>;
+    printCustomerPaymentThermal(token: string, payment: CustomerPaymentRecord): Promise<{ success: boolean; error?: string }>;
+    generateCustomerPaymentPdf(token: string, payment: CustomerPaymentRecord, saveAs?: boolean): Promise<{ pdfPath: string; base64: string } | null>;
+    printThermalDailySummary(token: string, fromIso: string, toIso: string): Promise<{ success: boolean; error?: string }>;
     generateInvoicePdf(token: string, saleId: string, saveAs?: boolean): Promise<{ pdfPath: string; base64: string } | null>;
     printA4Invoice(token: string, saleId: string): Promise<{ success: boolean; error?: string }>;
     generateLabelsPdf(token: string, items: unknown[], saveAs?: boolean): Promise<{ pdfPath: string; base64: string } | null>;
@@ -123,6 +183,15 @@ export interface FrencyElectronApi {
     status(token: string): Promise<SyncStatusDto>;
     syncNow(token: string): Promise<SyncStatusDto>;
     signInCloud(token: string, email: string, password: string): Promise<{ ok: boolean; error?: string }>;
+  };
+  updates: {
+    getState(token: string): Promise<UpdateStateDto>;
+    checkNow(token: string): Promise<UpdateStateDto>;
+    download(token: string): Promise<UpdateStateDto>;
+    installNow(token: string): Promise<boolean>;
+    updatePrefs(token: string, patch: { autoCheckEnabled?: boolean; autoDownloadEnabled?: boolean; installAfterClosing?: boolean }): Promise<UpdateStateDto>;
+    setActiveOperationBusy(token: string, busy: boolean): Promise<boolean>;
+    onStateChanged(cb: (state: UpdateStateDto) => void): () => void;
   };
 }
 

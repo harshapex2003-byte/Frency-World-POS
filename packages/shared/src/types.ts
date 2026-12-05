@@ -73,6 +73,10 @@ export interface BusinessSettings {
   labelHeightMm: number;
   openCashDrawerOnCash: boolean;
   autoCutReceipt: boolean;
+  silentPrintReceipt: boolean;
+  printReceiptLogo: boolean;
+  businessStampDataUrl: string | null;
+  authorizedSignatureDataUrl: string | null;
   backupFolderPath: string;
   backupRetentionDays: number;
   autoBackupEnabled: boolean;
@@ -143,6 +147,24 @@ export interface ServiceItem {
   updatedAt: string;
 }
 
+export interface Category {
+  id: string;
+  name: string;
+  nameSi: string;
+  parentId: string | null;
+  parentName?: string | null;
+  icon: string;
+  color: string;
+  displayOrder: number;
+  isActive: boolean;
+  isArchived: boolean;
+  productCount?: number;
+  totalStockQty?: number;
+  stockValuationCents?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Customer {
   id: string;
   name: string;
@@ -150,6 +172,7 @@ export interface Customer {
   address: string;
   email: string;
   creditLimitCents: number;
+  creditPeriodDays: number;
   outstandingBalanceCents: number;
   notes: string;
   isActive: boolean;
@@ -240,6 +263,8 @@ export interface SaleCommitInput {
   payments: PaymentEntryInput[];
   cashReceivedCents: number;
   generateInvoice: boolean;
+  dueDate?: string | null;
+  creditApprovedByUserId?: string | null;
   notes?: string;
   language?: Language;
 }
@@ -271,6 +296,9 @@ export interface SaleRecord {
   changeGivenCents: number;
   totalCostCents: number;
   grossProfitCents: number;
+  dueDate?: string | null;
+  printStatus?: string;
+  syncStatus?: string;
   notes: string | null;
   createdAt: string;
   items: SaleItemRecord[];
@@ -321,9 +349,53 @@ export interface DocumentRenderData {
     | 'receiptFooterMessage'
     | 'returnPolicyText'
     | 'invoiceTermsText'
-  >;
+  > & {
+    printReceiptLogo?: boolean;
+    businessStampDataUrl?: string | null;
+    authorizedSignatureDataUrl?: string | null;
+  };
   sale: SaleRecord;
   isReprint?: boolean;
   copyNumber?: number;
   language?: Language;
+}
+
+export interface CustomerPaymentRecord {
+  id: string;
+  receiptNumber: string;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  saleId: string | null;
+  billNumber: string | null;
+  amountCents: number;
+  method: 'CASH' | 'CARD' | 'BANK_TRANSFER';
+  reference: string | null;
+  previousBalanceCents: number;
+  newBalanceCents: number;
+  recordedBy: string;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface CreditPaymentReceiptData {
+  settings: DocumentRenderData['settings'];
+  payment: CustomerPaymentRecord;
+  language?: Language;
+}
+
+export interface ThermalDailySummaryData {
+  settings: DocumentRenderData['settings'];
+  dateLabel: string;
+  printedBy: string;
+  totalBills: number;
+  totalSalesCents: number;
+  totalDiscountsCents: number;
+  cashSalesCents: number;
+  cardSalesCents: number;
+  bankSalesCents: number;
+  creditIssuedCents: number;
+  creditCollectedCents: number;
+  expensesCents: number;
+  refundsCents: number;
 }
