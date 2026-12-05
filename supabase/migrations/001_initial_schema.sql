@@ -3,6 +3,9 @@
 -- Run this migration in your Supabase SQL Editor or via `supabase db push`.
 -- =============================================================================
 
+CREATE SCHEMA IF NOT EXISTS private;
+REVOKE ALL ON SCHEMA private FROM PUBLIC, anon;
+
 CREATE TABLE IF NOT EXISTS public.admin_profiles (
   id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   email TEXT NOT NULL,
@@ -11,6 +14,41 @@ CREATE TABLE IF NOT EXISTS public.admin_profiles (
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS private.owner_allowlist (
+  email TEXT PRIMARY KEY,
+  full_name TEXT NOT NULL DEFAULT 'Owner',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+REVOKE ALL ON private.owner_allowlist FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE FUNCTION private.register_allowed_owner()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  allowed_owner private.owner_allowlist%ROWTYPE;
+BEGIN
+  SELECT * INTO allowed_owner
+  FROM private.owner_allowlist
+  WHERE email = LOWER(NEW.email);
+
+  IF FOUND THEN
+    INSERT INTO public.admin_profiles (id, email, full_name, role, is_active)
+    VALUES (NEW.id, LOWER(NEW.email), allowed_owner.full_name, 'SUPER_ADMIN', TRUE)
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.register_allowed_owner() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS on_allowed_owner_created ON auth.users;
+CREATE TRIGGER on_allowed_owner_created
+  AFTER INSERT ON auth.users
+  FOR EACH ROW EXECUTE FUNCTION private.register_allowed_owner();
 
 CREATE TABLE IF NOT EXISTS public.shop_devices (
   id TEXT PRIMARY KEY,
@@ -142,11 +180,12 @@ ALTER TABLE public.audit_logs_sync ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.backup_records_sync ENABLE ROW LEVEL SECURITY;
 
 -- Helper function: verify authenticated user is an active Admin/Supervisor
-CREATE OR REPLACE FUNCTION public.is_frency_admin()
+CREATE OR REPLACE FUNCTION private.is_frency_admin()
 RETURNS BOOLEAN
 LANGUAGE sql
 SECURITY DEFINER
 STABLE
+SET search_path = ''
 AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.admin_profiles
@@ -154,33 +193,40 @@ AS $$
   );
 $$;
 
+REVOKE ALL ON FUNCTION private.is_frency_admin() FROM PUBLIC, anon;
+GRANT USAGE ON SCHEMA private TO authenticated;
+GRANT EXECUTE ON FUNCTION private.is_frency_admin() TO authenticated;
+
 -- Strict RLS policies: only authenticated active admins can read/write
 CREATE POLICY "admin_self_read" ON public.admin_profiles
-  FOR SELECT USING (id = auth.uid());
+  FOR SELECT TO authenticated USING (id = (SELECT auth.uid()));
 
 CREATE POLICY "admin_all_devices" ON public.shop_devices
-  FOR ALL USING (public.is_frency_admin()) WITH CHECK (public.is_frency_admin());
+  FOR ALL TO authenticated USING ((SELECT private.is_frency_admin())) WITH CHECK ((SELECT private.is_frency_admin()));
 
 CREATE POLICY "admin_all_settings" ON public.business_settings_sync
-  FOR ALL USING (public.is_frency_admin()) WITH CHECK (public.is_frency_admin());
+  FOR ALL TO authenticated USING ((SELECT private.is_frency_admin())) WITH CHECK ((SELECT private.is_frency_admin()));
 
 CREATE POLICY "admin_all_staff" ON public.staff_accounts_sync
-  FOR ALL USING (public.is_frency_admin()) WITH CHECK (public.is_frency_admin());
+  FOR ALL TO authenticated USING ((SELECT private.is_frency_admin())) WITH CHECK ((SELECT private.is_frency_admin()));
 
 CREATE POLICY "admin_all_products" ON public.products_sync
-  FOR ALL USING (public.is_frency_admin()) WITH CHECK (public.is_frency_admin());
+  FOR ALL TO authenticated USING ((SELECT private.is_frency_admin())) WITH CHECK ((SELECT private.is_frency_admin()));
 
 CREATE POLICY "admin_all_sales" ON public.sales_sync
-  FOR ALL USING (public.is_frency_admin()) WITH CHECK (public.is_frency_admin());
+  FOR ALL TO authenticated USING ((SELECT private.is_frency_admin())) WITH CHECK ((SELECT private.is_frency_admin()));
 
 CREATE POLICY "admin_all_expenses" ON public.expenses_sync
-  FOR ALL USING (public.is_frency_admin()) WITH CHECK (public.is_frency_admin());
+  FOR ALL TO authenticated USING ((SELECT private.is_frency_admin())) WITH CHECK ((SELECT private.is_frency_admin()));
 
 CREATE POLICY "admin_all_audit" ON public.audit_logs_sync
-  FOR ALL USING (public.is_frency_admin()) WITH CHECK (public.is_frency_admin());
+  FOR ALL TO authenticated USING ((SELECT private.is_frency_admin())) WITH CHECK ((SELECT private.is_frency_admin()));
 
 CREATE POLICY "admin_all_backups" ON public.backup_records_sync
-  FOR ALL USING (public.is_frency_admin()) WITH CHECK (public.is_frency_admin());
+  FOR ALL TO authenticated USING ((SELECT private.is_frency_admin())) WITH CHECK ((SELECT private.is_frency_admin()));
+
+GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
 
 -- Enable Realtime on operational dashboard tables
 ALTER PUBLICATION supabase_realtime ADD TABLE public.shop_devices;
