@@ -17,3 +17,10 @@
 - [x] **Phase 7 — Verification, Packaging & Git**: TypeScript typecheck (all 3 workspaces), unit & SQLite integration tests passing, Next.js production build passing, Windows x64 EXE installer build & GitHub push.
 - [x] **Phase 8 — Production Supabase Provisioning**: Singapore project provisioned, hardened private RLS helper, owner allowlist onboarding, publishable-key configuration, schema migration and security verification.
 - [x] **Phase 9 — Zero-Config Shop Sync**: Production Supabase URL/publishable key and automatic sync are seeded into fresh and upgraded desktop databases; only one-time Owner authentication remains.
+# Phase 10 — Supabase Web POS
+
+- Added a mobile-first `/pos` browser billing interface connected to live Supabase products.
+- Added realtime stock updates and atomic checkout via `complete_web_pos_sale`.
+- Web sales save to `sales_sync`, decrement stock safely, and appear in Cloud Admin instantly.
+- Supports Cash, Card, Credit and optional customer name.
+
