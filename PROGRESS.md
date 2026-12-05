@@ -16,3 +16,4 @@
 - [x] **Phase 6 — Supabase Sync & 24/7 Remote Online Admin Dashboard**: `supabase/migrations/001_initial_schema.sql` with RLS & Realtime, Desktop sync outbox worker with exponential backoff, `apps/web-admin` Next.js 15 mobile-first Admin Dashboard with 2FA TOTP MFA & Shop PC online/offline banner.
 - [x] **Phase 7 — Verification, Packaging & Git**: TypeScript typecheck (all 3 workspaces), unit & SQLite integration tests passing, Next.js production build passing, Windows x64 EXE installer build & GitHub push.
 - [x] **Phase 8 — Production Supabase Provisioning**: Singapore project provisioned, hardened private RLS helper, owner allowlist onboarding, publishable-key configuration, schema migration and security verification.
+- [x] **Phase 9 — Zero-Config Shop Sync**: Production Supabase URL/publishable key and automatic sync are seeded into fresh and upgraded desktop databases; only one-time Owner authentication remains.
