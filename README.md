@@ -25,10 +25,15 @@
 - **Cash Drawers**: Connect RJ11 to the thermal printer or configure ESC/POS TCP kick in Hardware Settings.
 
 ## 3. Cloud Sync & Remote Online Admin Dashboard Deployment
-1. Create a Supabase project and execute the SQL migrations in `supabase/migrations/` (`001_initial_schema.sql`, `002_web_pos_checkout.sql`, `003_v6_categories_credit.sql`, `004_v8_updates_monitoring.sql`, `005_v9_full_erp_bidirectional.sql`) in the SQL Editor.
+1. Create a Supabase project and execute the SQL migrations in `supabase/migrations/` (`001_initial_schema.sql`, `002_web_pos_checkout.sql`, `003_v6_categories_credit.sql`, `004_v8_updates_monitoring.sql`, `005_v9_full_erp_bidirectional.sql`, `006_v10_storage_optimization.sql`) in the SQL Editor.
 2. Add your owner email to `private.owner_allowlist` and create your Owner user in Supabase Auth.
 3. In the Desktop app (**Business & Sync Settings**), enter your Supabase URL, Publishable/Anon Key, enable Cloud Sync, and authenticate with `Admin` (or owner email) + password.
-4. Deploy `apps/web-admin` to Vercel (set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`), then enroll 2FA under the **SECURITY** tab.
+4. Deploy `apps/web-admin` to Vercel (target URL: `https://fancyworldpos.vercel.app`, set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`), then enroll 2FA under the **SECURITY** tab.
+
+## 4. Local-First Storage, Compressed Backups & Supabase Optimization (V10.0)
+- **Local Primary Database**: Complete SQLite DB (`userData/data/frency-world.db`, WAL mode) and high-resolution product images stay strictly local outside the app install directory, preserved across Windows updates.
+- **Compressed GFS Backups**: Lossless gzip `.db.gz` (and `.db.gz.enc`) snapshots with SHA-256 verification, GFS retention (7 daily / 4 weekly / 3 monthly), automatic `VACUUM INTO` pre-migration snapshots, and external drive copies.
+- **Minimal Cloud Storage**: PostgreSQL stores structured sync rows only; compressed WebP thumbnails (30–95 KB) are deduplicated via SHA-256 into the `product-thumbs` Storage bucket (`006_v10_storage_optimization.sql`). Generated PDFs/receipts stay on-demand locally without cloud bloat.
 
 ## 4. Automatic Windows Updates & GitHub Releases
 - Push commits to `main` to run `.github/workflows/ci.yml` (typecheck, tests, web & desktop builds).

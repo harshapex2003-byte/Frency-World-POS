@@ -37,6 +37,9 @@ export const ProductUpsertSchema = z.object({
   colour: z.string().trim().max(40).default(''),
   variantGroup: z.string().trim().max(80).default(''),
   imageDataUrl: z.string().nullable().default(null),
+  thumbnailDataUrl: z.string().nullable().optional(),
+  thumbnailHash: z.string().nullable().optional(),
+  thumbnailUrl: z.string().nullable().optional(),
   isFrequentlySold: z.boolean().default(false),
   isActive: z.boolean().default(true),
 });

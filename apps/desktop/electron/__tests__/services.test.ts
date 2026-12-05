@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { DEFAULT_ROLE_PERMISSIONS, renderA4InvoiceHtml, renderThermalReceiptHtml } from '@frency/shared';
 import { LocalDatabase } from '../../dist-electron/db/sqliteAdapter.js';
 import { runMigrations } from '../../dist-electron/db/migrations.js';
@@ -204,7 +205,8 @@ test('V6.0+V9.0 Tests B,C,D,H,I,J,L: auth, RBAC, categories, Cash+Credit, repaym
   assert.equal(backup.verifyBackupFile(bakRes.filePath, bakRes.checksum).valid, true);
 
   const restoredPath = path.join(tmpDir, 'restored.db');
-  fs.copyFileSync(bakRes.filePath, restoredPath);
+  const bakRaw = fs.readFileSync(bakRes.filePath);
+  fs.writeFileSync(restoredPath, bakRes.compressed ? zlib.gunzipSync(bakRaw) : bakRaw);
   const restoredDb = new LocalDatabase(restoredPath);
   const restoredBilling = new BillingService(restoredDb);
   assert.equal(restoredBilling.getSaleById(sale.id).grandTotalCents, 450000);
@@ -413,5 +415,155 @@ test('V9.0 Tests A,E,F,G: Web->Windows bidirectional sync, offline restart durab
 
   sync.stop();
   db2.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('V10.0 Storage, Compressed GZIP Backups, GFS Retention, External Drive Copy, Pre-Migration Snapshot & Safe Cleanup', async () => {
+  const { tmpDir, dbPath, backupDir, db } = createIsolatedEnv();
+  const usbDir = path.join(tmpDir, 'usb-backup');
+  const docsDir = path.join(tmpDir, 'documents');
+  fs.mkdirSync(usbDir, { recursive: true });
+  fs.mkdirSync(docsDir, { recursive: true });
+
+  const auth = new AuthService(db);
+  const admin = auth.completeSetupWizard({
+    fullName: 'Owner Frency',
+    username: 'owner',
+    password: 'StrongPassword123',
+    pin: '1234',
+    businessName: 'Frency World',
+    address: 'Galle',
+    phone: '076 289 2757',
+    whatsapp: '+94762892757',
+    counterNumber: 'Counter 1',
+  });
+  const ops = new OperationsService(db);
+  const inv = new InventoryService(db);
+  const billing = new BillingService(db);
+
+  ops.updateSettings(admin.user, {
+    usbBackupPath: usbDir,
+    backupRetentionDaily: 2,
+    backupRetentionWeekly: 1,
+    backupRetentionMonthly: 1,
+    storageWarningThresholdPercent: 85,
+  });
+
+  // Image dedup / hi-res kept locally vs cloud-safe outbox
+  const p = inv.upsertProduct(admin.user, {
+    name: 'Premium A4 Rim',
+    nameSi: 'A4 කඩදාසි',
+    sku: 'A4-80G',
+    barcode: '4790001122334',
+    categoryId: 'cat-stationery',
+    brandId: null,
+    supplierId: null,
+    purchasePriceCents: 180000,
+    retailPriceCents: 220000,
+    wholesalePriceCents: null,
+    stockQty: 30,
+    minStockLevel: 5,
+    unitOfMeasure: 'rim',
+    size: 'A4',
+    colour: 'White',
+    variantGroup: '',
+    imageDataUrl: 'data:image/png;base64,' + 'A'.repeat(200), // High-res local image
+    thumbnailDataUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+    thumbnailHash: 'deadbeef1234567890abcdef12345678',
+    thumbnailUrl: null,
+    isFrequentlySold: true,
+    isActive: true,
+  });
+  assert.ok(p.imageDataUrl?.startsWith('data:image/png'));
+  const prodOutbox = db.prepare("SELECT payload_json FROM sync_outbox WHERE entity_type = 'PRODUCT' AND entity_id = ? ORDER BY created_at DESC LIMIT 1").get(p.id);
+  const parsedOutbox = JSON.parse(String(prodOutbox?.payload_json));
+  assert.equal('imageDataUrl' in parsedOutbox, false); // High-res local image NEVER enters sync outbox
+  assert.equal(parsedOutbox.thumbnailHash, 'deadbeef1234567890abcdef12345678');
+
+  const sale = billing.commitSale(admin.user, {
+    counterNumber: 'Counter 1',
+    shiftId: null,
+    customerId: null,
+    customerNameSnapshot: 'Walk-in',
+    customerPhoneSnapshot: null,
+    customerAddressSnapshot: null,
+    lines: [{
+      lineId: 'l-v10', itemType: 'PRODUCT', productId: p.id, serviceId: null,
+      sku: p.sku, barcode: p.barcode, name: p.name, nameSi: p.nameSi, qty: 2,
+      unitPriceCents: 220000, costPriceCents: 180000, discountType: 'PERCENT', discountValue: 0,
+    }],
+    billDiscountType: 'PERCENT',
+    billDiscountValue: 0,
+    paymentMethod: 'CASH',
+    payments: [{ method: 'CASH', amountCents: 440000 }],
+    cashReceivedCents: 440000,
+    generateInvoice: true,
+  });
+
+  // 1. Compressed .db.gz backup + USB secondary copy + SHA-256 checksum
+  const backup = new BackupService(db, backupDir, undefined, undefined, docsDir);
+  const bak = await backup.createBackup(admin.user.fullName, 'MANUAL');
+  assert.ok(bak.filePath.endsWith('.db.gz'));
+  assert.equal(bak.compressed, true);
+  assert.equal(backup.verifyBackupFile(bak.filePath, bak.checksum).valid, true);
+  assert.equal(fs.existsSync(path.join(usbDir, path.basename(bak.filePath))), true);
+
+  // Encrypted + compressed (.db.gz.enc) backup roundtrip
+  const encBak = await backup.createBackup(admin.user.fullName, 'MANUAL', { encryptPassphrase: 'TestSecret99!' });
+  assert.ok(encBak.filePath.endsWith('.db.gz.enc'));
+  assert.equal(backup.verifyBackupFile(encBak.filePath, encBak.checksum).valid, true);
+
+  // 2. Restore compressed backup into isolated WAL-checkpointed DB and confirm sales preserved
+  const restoreTarget = path.join(tmpDir, 'restore-target.db');
+  await db.backupTo(restoreTarget);
+  const isolatedRestoreDb = new LocalDatabase(restoreTarget);
+  const restoreSvc = new BackupService(isolatedRestoreDb, backupDir);
+  await restoreSvc.restoreFromBackup(admin.user, bak.filePath);
+  const verifiedRestored = new LocalDatabase(restoreTarget);
+  assert.equal(new BillingService(verifiedRestored).getSaleById(sale.id).grandTotalCents, 440000);
+  verifiedRestored.close();
+
+  // 3. Measured storage stats & lossless gzip compression savings
+  const stats = backup.getStorageStats(1, null, null);
+  const rawSnapshotBytes = zlib.gunzipSync(fs.readFileSync(bak.filePath)).length;
+  assert.ok(stats.dbSizeBytes > 0);
+  assert.ok(stats.diskFreeBytes > 0);
+  assert.ok(stats.backupFileCount >= 2);
+  assert.ok(bak.sizeBytes < rawSnapshotBytes);
+  assert.equal(stats.warningThresholdPercent, 85);
+  console.log(`[V10-MEASURED] sqliteFile=${stats.dbSizeBytes}B rawBackup=${rawSnapshotBytes}B gzBackup=${bak.sizeBytes}B encBackup=${encBak.sizeBytes}B bakFolder=${stats.backupFolderSizeBytes}B diskFreeGB=${(stats.diskFreeBytes / (1024 ** 3)).toFixed(2)}`);
+
+  // 4. Safe Cleanup removes old temp doc + synced old outbox ONLY, preserving ALL sales & financial records
+  const oldTmpPdf = path.join(docsDir, 'temp-old.tmp.pdf');
+  fs.writeFileSync(oldTmpPdf, 'temporary-cache');
+  const oldSyncedId = 'old-synced-1';
+  db.prepare("INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at, synced_at) VALUES (?, 'PRODUCT', 'x', 'UPSERT', 1, '{}', 'SYNCED', '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z')").run(oldSyncedId);
+
+  const cleanRes = backup.runSafeCleanup(admin.user);
+  assert.equal(fs.existsSync(oldTmpPdf), false);
+  assert.ok(cleanRes.prunedSyncOutboxRows >= 1);
+  assert.equal(billing.getSaleById(sale.id).grandTotalCents, 440000); // Sales strictly untouched!
+
+  // 5. Verified automatic pre-migration SQLite snapshot (VACUUM INTO) when upgrading existing v4 DB -> v5
+  const migRoot = path.join(tmpDir, 'premig');
+  const migDbPath = path.join(migRoot, 'data', 'v4.db');
+  const v4Db = new LocalDatabase(migDbPath);
+  v4Db.exec(`
+    CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+    CREATE TABLE business_settings (id TEXT PRIMARY KEY);
+    CREATE TABLE products (id TEXT PRIMARY KEY);
+    CREATE TABLE backup_records (id TEXT PRIMARY KEY);
+    INSERT INTO schema_migrations (version, name, applied_at) VALUES
+      (1, 'initial_pos_erp_schema', '2026-01-01T00:00:00Z'),
+      (2, 'v6_thermal_printing_and_branding_fields', '2026-01-01T00:00:00Z'),
+      (3, 'v8_updates_and_runtime_settings', '2026-01-01T00:00:00Z'),
+      (4, 'v9_bidirectional_sync_conflicts_and_credit', '2026-01-01T00:00:00Z');
+  `);
+  runMigrations(v4Db);
+  const migBackups = fs.readdirSync(path.join(migRoot, 'backups'));
+  assert.ok(migBackups.some((f) => f.startsWith('pre-migration-') && f.endsWith('.db')));
+  v4Db.close();
+
+  db.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

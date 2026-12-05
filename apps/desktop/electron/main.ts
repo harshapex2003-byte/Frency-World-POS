@@ -38,6 +38,7 @@ function initializeBackend() {
   const dbPath = path.join(userDataDir, 'data', 'frency-world.db');
   const defaultBackupDir = path.join(userDataDir, 'backups');
   const pdfDir = path.join(userDataDir, 'documents');
+  const mediaDir = path.join(userDataDir, 'media');
 
   db = new LocalDatabase(dbPath);
   dbIntegrityResult = db.checkIntegrity();
@@ -112,9 +113,15 @@ function initializeBackend() {
       );
     },
   });
-  backupService = new BackupService(db, defaultBackupDir, async () => {
-    initializeBackend();
-  });
+  backupService = new BackupService(
+    db,
+    defaultBackupDir,
+    async () => {
+      initializeBackend();
+    },
+    mediaDir,
+    pdfDir
+  );
   updateService = new UpdateService(db, backupService, () => mainWindow);
   updateService.setHooks({
     onTelemetrySync: (telemetry) => {
@@ -771,7 +778,7 @@ function registerIpcHandlers() {
     let target = filePath;
     if (!target) {
       const res = await dialog.showOpenDialog(mainWindow!, {
-        filters: [{ name: 'Frency Backups', extensions: ['db', 'enc'] }],
+        filters: [{ name: 'Frency Backups', extensions: ['db', 'gz', 'enc'] }],
         properties: ['openFile'],
       });
       if (res.canceled || res.filePaths.length === 0) return false;
@@ -779,6 +786,16 @@ function registerIpcHandlers() {
     }
     await backupService.restoreFromBackup(session.user, target, passphrase);
     return true;
+  });
+  ipcMain.handle('bak:getStorageStats', async (_e, token: string) => {
+    authService.getSession(token);
+    const st = syncService.getStatus();
+    const supa = await syncService.fetchSupabaseStorageStats();
+    return backupService.getStorageStats(st.pendingCount, st.lastSyncAt, supa);
+  });
+  ipcMain.handle('bak:runSafeCleanup', (_e, token: string) => {
+    const session = authService.requirePermission(token, 'backup.manage');
+    return backupService.runSafeCleanup(session.user);
   });
 
   // Sync

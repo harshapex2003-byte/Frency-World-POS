@@ -674,8 +674,9 @@ export class SyncService {
             id, name, name_si, sku, barcode, category_id, supplier_id,
             purchase_price_cents, retail_price_cents, wholesale_price_cents,
             stock_qty, min_stock_level, unit_of_measure, size, colour, variant_group,
+            thumbnail_hash, thumbnail_url,
             is_frequently_sold, is_active, version, last_synced_version, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           String(r.id), String(r.name), String(r.name_si || ''), String(r.sku),
@@ -684,6 +685,7 @@ export class SyncService {
           r.wholesale_price_cents !== null && r.wholesale_price_cents !== undefined ? Number(r.wholesale_price_cents) : null,
           Number(r.stock_qty || 0), Number(r.min_stock_level ?? 5), String(r.unit_of_measure || 'pcs'),
           String(r.size || ''), String(r.colour || ''), String(r.variant_group || ''),
+          r.thumbnail_hash ? String(r.thumbnail_hash) : null, r.thumbnail_url ? String(r.thumbnail_url) : null,
           r.is_frequently_sold ? 1 : 0, r.is_active === false ? 0 : 1,
           remoteVer, remoteVer, now, now
         );
@@ -695,6 +697,7 @@ export class SyncService {
             name = ?, name_si = ?, sku = ?, barcode = ?, category_id = ?, supplier_id = ?,
             purchase_price_cents = ?, retail_price_cents = ?, wholesale_price_cents = ?,
             min_stock_level = ?, unit_of_measure = ?, size = ?, colour = ?, variant_group = ?,
+            thumbnail_hash = COALESCE(?, thumbnail_hash), thumbnail_url = COALESCE(?, thumbnail_url),
             is_frequently_sold = ?, is_active = ?, version = ?, last_synced_version = ?, updated_at = ?
            WHERE id = ?`
         )
@@ -705,6 +708,7 @@ export class SyncService {
           r.wholesale_price_cents !== null && r.wholesale_price_cents !== undefined ? Number(r.wholesale_price_cents) : null,
           Number(r.min_stock_level ?? 5), String(r.unit_of_measure || 'pcs'),
           String(r.size || ''), String(r.colour || ''), String(r.variant_group || ''),
+          r.thumbnail_hash ? String(r.thumbnail_hash) : null, r.thumbnail_url ? String(r.thumbnail_url) : null,
           r.is_frequently_sold ? 1 : 0, r.is_active === false ? 0 : 1,
           remoteVer, remoteVer, now, String(r.id)
         );
@@ -1245,6 +1249,17 @@ export class SyncService {
         break;
       case 'PRODUCT': {
         const pid = String(payload.id);
+        let thumbnailHash = payload.thumbnailHash ? String(payload.thumbnailHash) : null;
+        let thumbnailUrl = payload.thumbnailUrl ? String(payload.thumbnailUrl) : null;
+        if (payload.thumbnailDataUrl && typeof payload.thumbnailDataUrl === 'string') {
+          const uploaded = await this.uploadThumbnailIfNeeded(url, anonKey, payload.thumbnailDataUrl, thumbnailHash);
+          if (uploaded) {
+            thumbnailHash = uploaded.hash;
+            thumbnailUrl = uploaded.publicUrl;
+            this.db.prepare('UPDATE products SET thumbnail_hash = ?, thumbnail_url = ? WHERE id = ?').run(thumbnailHash, thumbnailUrl, pid);
+          }
+        }
+
         const checkRes = await this.authFetch(`${url}/rest/v1/products_sync?id=eq.${encodeURIComponent(pid)}&select=id`, anonKey);
         const existingRows = checkRes.ok ? ((await checkRes.json()) as Array<{ id: string }>) : [];
         const metaBody: Record<string, unknown> = {
@@ -1264,6 +1279,8 @@ export class SyncService {
           size: payload.size || '',
           colour: payload.colour || '',
           variant_group: payload.variantGroup || '',
+          thumbnail_hash: thumbnailHash,
+          thumbnail_url: thumbnailUrl,
           is_frequently_sold: Boolean(payload.isFrequentlySold),
           is_active: payload.isActive,
           version: Number(payload.version || 1),
@@ -1380,6 +1397,78 @@ export class SyncService {
     const tbl = tableMap[entityType];
     if (!tbl) return;
     this.db.prepare(`UPDATE ${tbl} SET last_synced_version = MAX(COALESCE(last_synced_version, 0), ?) WHERE id = ?`).run(version, entityId);
+  }
+
+  async fetchSupabaseStorageStats(): Promise<{
+    dbBytes: number;
+    storageBytes: number;
+    storageObjectCount: number;
+    dbQuotaBytes: number;
+    storageQuotaBytes: number;
+    salesCount: number;
+    productsCount: number;
+    customersCount: number;
+    movementsCount: number;
+    measuredAt: string;
+  } | null> {
+    const cfg = this.getCloudConfig();
+    if (!cfg.enabled || !cfg.url || !cfg.anonKey || !this.accessToken) return null;
+    try {
+      const res = await this.authFetch(`${cfg.url}/rest/v1/rpc/get_supabase_storage_stats`, cfg.anonKey, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (!res.ok) return null;
+      const d = (await res.json()) as Record<string, unknown>;
+      return {
+        dbBytes: Number(d.db_bytes || 0),
+        storageBytes: Number(d.storage_bytes || 0),
+        storageObjectCount: Number(d.storage_object_count || 0),
+        dbQuotaBytes: Number(d.db_quota_bytes || 524288000),
+        storageQuotaBytes: Number(d.storage_quota_bytes || 1073741824),
+        salesCount: Number(d.sales_count || 0),
+        productsCount: Number(d.products_count || 0),
+        customersCount: Number(d.customers_count || 0),
+        movementsCount: Number(d.movements_count || 0),
+        measuredAt: String(d.measured_at || new Date().toISOString()),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async uploadThumbnailIfNeeded(
+    url: string,
+    anonKey: string,
+    dataUrl: string,
+    knownHash: string | null
+  ): Promise<{ hash: string; publicUrl: string } | null> {
+    const match = /^data:(image\/(?:webp|jpeg|png));base64,(.+)$/.exec(dataUrl);
+    if (!match) return null;
+    const mime = match[1]!;
+    const buf = Buffer.from(match[2]!, 'base64');
+    if (buf.length > 262_144) return null; // Never upload bloated originals > 256 KB
+    const hash = knownHash || crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32);
+    const ext = mime === 'image/webp' ? 'webp' : mime === 'image/png' ? 'png' : 'jpg';
+    const objectPath = `${hash}.${ext}`;
+    const publicUrl = `${url}/storage/v1/object/public/product-thumbs/${objectPath}`;
+
+    try {
+      // Content-hash deduplication: skip upload if object already exists
+      const headRes = await fetch(publicUrl, { method: 'HEAD' });
+      if (headRes.ok) return { hash, publicUrl };
+
+      const upRes = await this.authFetch(`${url}/storage/v1/object/product-thumbs/${objectPath}`, anonKey, {
+        method: 'POST',
+        headers: { 'Content-Type': mime, 'x-upsert': 'true' },
+        body: buf,
+      });
+      if (upRes.ok) return { hash, publicUrl };
+    } catch {
+      // Non-fatal; local thumbnail stays intact
+    }
+    return null;
   }
 
   private queueOutbox(entityType: string, entityId: string, payload: unknown, createdAt: string): void {

@@ -79,6 +79,10 @@ export interface BusinessSettings {
   authorizedSignatureDataUrl: string | null;
   backupFolderPath: string;
   backupRetentionDays: number;
+  backupRetentionDaily?: number;
+  backupRetentionWeekly?: number;
+  backupRetentionMonthly?: number;
+  storageWarningThresholdPercent?: number;
   autoBackupEnabled: boolean;
   backupTime: string;
   usbBackupPath: string;
@@ -125,6 +129,9 @@ export interface Product {
   colour: string;
   variantGroup: string;
   imageDataUrl: string | null;
+  thumbnailDataUrl?: string | null;
+  thumbnailHash?: string | null;
+  thumbnailUrl?: string | null;
   isFrequentlySold: boolean;
   isActive: boolean;
   createdAt: string;
@@ -429,4 +436,33 @@ export interface SyncConflictRecord {
   resolvedBy?: string | null;
   detectedAt: string;
   resolvedAt?: string | null;
+}
+
+export interface StorageStatsSnapshot {
+  dbSizeBytes: number;
+  walSizeBytes: number;
+  backupFolderSizeBytes: number;
+  backupFileCount: number;
+  mediaFolderSizeBytes: number;
+  tempCacheSizeBytes: number;
+  diskTotalBytes: number;
+  diskFreeBytes: number;
+  diskUsedPercent: number;
+  lastBackupAt: string | null;
+  pendingSyncCount: number;
+  lastSyncAt: string | null;
+  warningThresholdPercent: number;
+  localWarningLevel: 'OK' | 'WARN_70' | 'WARN_85' | 'CRITICAL_95';
+  supabase?: {
+    dbBytes: number;
+    storageBytes: number;
+    storageObjectCount: number;
+    dbQuotaBytes: number;
+    storageQuotaBytes: number;
+    salesCount: number;
+    productsCount: number;
+    customersCount: number;
+    movementsCount: number;
+    measuredAt: string;
+  } | null;
 }

@@ -13,7 +13,7 @@
 | **GitHub Source Repository** | `https://github.com/harshapex2003-byte/Frency-World-POS.git` | Production branch: `main` |
 | **GitHub Release Target** | `https://github.com/harshapex2003-byte/frency-world-pos-releases` | Configured in [`apps/desktop/electron-builder.yml`](apps/desktop/electron-builder.yml) |
 | **Supabase Project Reference** | `lwnxkytogjuvrmorzftg` | Singapore region (`https://lwnxkytogjuvrmorzftg.supabase.co`) |
-| **Web Admin Dashboard (Vercel)** | Root directory: `apps/web-admin` | Deploy via Vercel Git integration (CLI currently logged out locally; set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`) |
+| **Web Admin Dashboard (Vercel)** | `https://fancyworldpos.vercel.app` (`apps/web-admin`) | Deploy via Vercel Git integration (CLI currently logged out locally; set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_APP_URL=https://fancyworldpos.vercel.app`) |
 | **Windows Installer Location** | `apps/desktop/release/Frency-World-Smart-POS-Setup-1.0.0-x64.exe` | Alongside `latest.yml` and `.blockmap` |
 | **Current Software Version** | `1.0.0` | Defined in [`apps/desktop/package.json`](apps/desktop/package.json) |
 
@@ -27,6 +27,7 @@ Execute the SQL files in `supabase/migrations/` in exact numeric order via the S
 3. `003_v6_categories_credit.sql` — Categories, Customers, Customer Payments, RLS, Realtime
 4. `004_v8_updates_monitoring.sql` — Device update status telemetry columns on `shop_devices`
 5. `005_v9_full_erp_bidirectional.sql` — Bidirectional tables (`suppliers_sync`, `stock_movements_sync`, `stock_counts_sync`, `returns_sync`, `remote_print_jobs`, `sync_conflicts_sync`), granular permission RLS, and idempotent V9 atomic RPCs (`apply_desktop_stock_movement`, `complete_web_sale_v9`, `record_web_customer_payment_v9`, `adjust_web_stock_v9`, `process_web_return_v9`, `claim_remote_print_job`)
+6. `006_v10_storage_optimization.sql` — Compressed WebP `thumbnail_hash` & `thumbnail_url` columns on `products_sync`, `product-thumbs` Storage bucket (256 KB max WebP/JPEG/PNG + RLS), and live `get_supabase_storage_stats()` RPC
 
 > Never store `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ACCESS_TOKEN`, `VERCEL_TOKEN`, `RELEASE_PUBLISH_TOKEN`, or Windows signing passwords (`CSC_LINK`, `CSC_KEY_PASSWORD`) in repository files or frontend code.
 
@@ -53,8 +54,10 @@ Execute the SQL files in `supabase/migrations/` in exact numeric order via the S
 
 ---
 
-## 5. Backup & Recovery Procedures
+## 5. Backup, Storage Optimization & Recovery Procedures
 
-* **Automatic Backups**: Scheduled daily via `BackupService` (`node:sqlite` WAL-safe online `backup()`), with automatic missed-backup catchup on startup and optional USB drive copy.
-* **Encryption & Integrity**: SHA-256 checksum recorded for every backup; optional AES-256-GCM encryption supported with passphrase or `FRENCY_BACKUP_KEY`.
-* **Restoration**: From **Backups & Recovery**, Admin can select any verified `.db` or `.db.enc` snapshot. The system automatically takes a **Pre-Restore Safety Backup** of the current database before replacing it and reloads backend services cleanly.
+* **Automatic Compressed Backups (GFS Retention)**: Scheduled daily via `BackupService` (`node:sqlite` WAL-safe online `backupTo()` + `zlib.gzipSync`), retaining **7 daily / 4 weekly / 3 monthly** snapshots by default (configurable in **Backups & Recovery**), with automatic missed-backup catchup on startup and secondary USB/external drive copy.
+* **Pre-Migration Snapshots (`VACUUM INTO`)**: Before applying pending SQLite schema migrations to an existing database, `runMigrations()` automatically writes a point-in-time `pre-migration-<timestamp>.db` snapshot into `userData/backups`.
+* **Encryption & Integrity**: SHA-256 checksum recorded for every backup; optional AES-256-GCM encryption (`.db.gz.enc`) supported with passphrase or `FRENCY_BACKUP_KEY`.
+* **Authorized Safe Cleanup**: Prunes only expired backups beyond GFS retention, temporary/7d+ cached generated PDFs, and `SYNCED` outbox rows older than 7 days. Completed sales, credit balances, payments, stock movements, and audit logs are never deleted.
+* **Restoration**: From **Backups & Recovery**, Super Admin can select any verified `.db`, `.db.gz`, or `.db.gz.enc` snapshot. The system verifies checksums/headers, decrypts/decompresses if needed, takes a protected **Pre-Restore Safety Backup** (`skipPrune: true`), replaces the active DB cleanly, and reloads backend services.

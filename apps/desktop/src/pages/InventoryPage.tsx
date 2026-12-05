@@ -107,6 +107,9 @@ export const InventoryPage: React.FC = () => {
         colour: editing.colour || '',
         variantGroup: editing.variantGroup || '',
         imageDataUrl: editing.imageDataUrl ?? null,
+        thumbnailDataUrl: editing.thumbnailDataUrl ?? null,
+        thumbnailHash: editing.thumbnailHash ?? null,
+        thumbnailUrl: editing.thumbnailUrl ?? null,
         isFrequentlySold: Boolean(editing.isFrequentlySold),
         isActive: editing.isActive !== false,
       });
@@ -379,6 +382,47 @@ export const InventoryPage: React.FC = () => {
             <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
               <input type="checkbox" checked={Boolean(editing.isFrequentlySold)} onChange={(e) => setEditing({ ...editing, isFrequentlySold: e.target.checked })} />
               Pin to Frequently Sold POS Tab
+            </label>
+          </div>
+          <div className="md:col-span-2 rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="font-semibold text-slate-700">Product Image (Hi-Res Local + Compressed WebP Cloud Thumbnail)</div>
+              <div className="text-[11px] text-slate-500">
+                Original stored locally; ~30-95 KB deduplicated WebP synced only if needed for Web Admin.
+              </div>
+            </div>
+            <label className="cursor-pointer rounded-lg bg-[#172554] px-3 py-1.5 font-bold text-white">
+              {editing.thumbnailDataUrl || editing.imageDataUrl ? 'Replace Image' : 'Upload Product Photo'}
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const origUrl = await new Promise<string>((res) => {
+                    const r = new FileReader();
+                    r.onload = () => res(String(r.result || ''));
+                    r.readAsDataURL(file);
+                  });
+                  const img = await new Promise<HTMLImageElement>((res, rej) => {
+                    const i = new Image();
+                    i.onload = () => res(i);
+                    i.onerror = rej;
+                    i.src = origUrl;
+                  });
+                  const scale = Math.min(1, 480 / Math.max(img.width, img.height));
+                  const canvas = document.createElement('canvas');
+                  canvas.width = Math.max(1, Math.round(img.width * scale));
+                  canvas.height = Math.max(1, Math.round(img.height * scale));
+                  canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
+                  let thumbUrl = canvas.toDataURL('image/webp', 0.78);
+                  if (thumbUrl.length > 130_000) thumbUrl = canvas.toDataURL('image/webp', 0.55);
+                  const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(thumbUrl));
+                  const hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+                  setEditing((prev) => ({ ...prev, imageDataUrl: origUrl, thumbnailDataUrl: thumbUrl, thumbnailHash: hash }));
+                }}
+              />
             </label>
           </div>
           {editing.barcode && (

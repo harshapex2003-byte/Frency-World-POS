@@ -7,6 +7,7 @@ import type {
   Product,
   SaleRecord,
   ServiceItem,
+  StorageStatsSnapshot,
   Supplier,
   SyncConflictRecord,
   UserSummary,
@@ -177,10 +178,12 @@ export interface FrencyElectronApi {
     pickFolder(token: string): Promise<string | null>;
   };
   backup: {
-    createNow(token: string, passphrase?: string): Promise<{ id: string; filePath: string; sizeBytes: number; checksum: string }>;
+    createNow(token: string, passphrase?: string): Promise<{ id: string; filePath: string; sizeBytes: number; checksum: string; compressed: boolean }>;
     list(token: string): Promise<Record<string, unknown>[]>;
     verify(token: string, filePath: string, checksum?: string): Promise<{ valid: boolean; reason: string }>;
     restore(token: string, filePath?: string, passphrase?: string): Promise<boolean>;
+    getStorageStats(token: string): Promise<StorageStatsSnapshot>;
+    runSafeCleanup(token: string): Promise<{ freedBytes: number; removedBackups: number; removedTempDocs: number; prunedSyncOutboxRows: number }>;
   };
   sync: {
     status(token: string): Promise<SyncStatusDto>;

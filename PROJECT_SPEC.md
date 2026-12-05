@@ -48,3 +48,8 @@
 9. **Remote Online Admin Dashboard (`apps/web-admin`)**:
    - Responsive mobile-first Next.js app backed by Supabase Auth (with 2FA MFA enrollment/verification), Supabase PostgreSQL RLS, and Supabase Realtime.
    - Displays live status when shop PC is online, or last synced snapshot with clear offline indicator & timestamp when shop PC is off.
+
+## 10. Master Updates V6.0–V10.0 Summary Extensions
+- **V6.0–V8.0**: Direct silent 58mm/80mm thermal & ESC/POS hardware printing without dialog friction, dynamic hierarchical categories/subcategories, Cash+Credit mixed billing & repayment receipts, 3-month sales history & financial reports, `electron-updater` auto-updates with active billing lock & pre-update WAL backup, GitHub Actions CI/release workflows.
+- **V9.0**: Full Web Admin ERP parity (`apps/web-admin` at `https://fancyworldpos.vercel.app`), `/pos` split Cash+Credit Web POS, true bidirectional incremental sync with delta stock reconciliation (`apply_desktop_stock_movement`), conflict resolution (`sync_conflicts`), remote print queue (`remote_print_jobs`), and strict RLS/atomic RPCs.
+- **V10.0**: Local SQLite primary storage preserved outside app install dir, compressed `.db.gz`/`.db.gz.enc` backups with SHA-256 checksums, GFS retention (7 daily / 4 weekly / 3 monthly), automatic `VACUUM INTO` pre-migration snapshots, external/USB drive warnings, WebP image thumbnail optimization (`product-thumbs` SHA-256 deduplication; high-res local only), live local & Supabase Storage Monitoring (`get_supabase_storage_stats()`), and Authorized Safe Cleanup preserving all financial ledgers.

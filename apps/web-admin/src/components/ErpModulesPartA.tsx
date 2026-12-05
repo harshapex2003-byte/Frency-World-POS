@@ -63,10 +63,59 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
     stockQty: '0',
     minStock: '5',
     unit: 'pcs',
+    thumbnail_hash: '' as string,
+    thumbnail_url: '' as string,
+    thumbnail_preview: '' as string,
     is_frequently_sold: false,
     is_active: true,
     version: 1,
   });
+  const [thumbUploading, setThumbUploading] = useState(false);
+
+  const handleWebThumbUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setThumbUploading(true);
+    try {
+      const bitmap = await createImageBitmap(file);
+      const maxDim = 480;
+      const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas not supported');
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      const blob = await new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('WebP compression failed'))), 'image/webp', 0.78)
+      );
+      const buf = await blob.arrayBuffer();
+      const digest = await crypto.subtle.digest('SHA-256', buf);
+      const hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+      const objectPath = `${hash}.webp`;
+      const { error: upErr } = await supabase.storage.from('product-thumbs').upload(objectPath, blob, {
+        contentType: 'image/webp',
+        cacheControl: '31536000',
+        upsert: false,
+      });
+      if (upErr && !String(upErr.message || '').toLowerCase().includes('already exists')) {
+        throw upErr;
+      }
+      const { data: pub } = supabase.storage.from('product-thumbs').getPublicUrl(objectPath);
+      setProdForm((prev) => ({
+        ...prev,
+        thumbnail_hash: hash,
+        thumbnail_url: pub.publicUrl,
+        thumbnail_preview: pub.publicUrl,
+      }));
+      onStatus(`Compressed WebP thumbnail uploaded (${Math.round(blob.size / 1024)} KB, deduplicated hash ${hash.slice(0, 8)}).`);
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Thumbnail upload failed');
+    } finally {
+      setThumbUploading(false);
+    }
+  };
 
   // Stock Adjustment state
   const [adjTarget, setAdjTarget] = useState<WebProductRow | null>(null);
@@ -98,7 +147,7 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
   const [activeCount, setActiveCount] = useState<WebStockCountRow | null>(null);
 
   // Sales History & Returns state
-  const [salePreset, setSalePreset] = useState<'TODAY' | 'LAST_7' | 'THIS_MONTH' | 'LAST_3_MONTHS' | 'ALL'>('LAST_3_MONTHS');
+  const [salePreset, setSalePreset] = useState<'TODAY' | 'LAST_7' | 'LAST_30' | 'THIS_MONTH' | 'LAST_3_MONTHS' | 'ALL'>('LAST_3_MONTHS');
   const [saleSearch, setSaleSearch] = useState('');
   const [returnTarget, setReturnTarget] = useState<WebSaleRow | null>(null);
   const [returnMethod, setReturnMethod] = useState<'CASH' | 'CARD' | 'BANK_TRANSFER' | 'CREDIT_ADJUSTMENT'>('CASH');
@@ -123,6 +172,7 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
     let minIso = '';
     if (salePreset === 'TODAY') minIso = now.toISOString().slice(0, 10);
     else if (salePreset === 'LAST_7') minIso = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).toISOString();
+    else if (salePreset === 'LAST_30') minIso = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).toISOString();
     else if (salePreset === 'THIS_MONTH') minIso = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
     else if (salePreset === 'LAST_3_MONTHS') minIso = new Date(now.getFullYear(), now.getMonth() - 2, 1).toISOString();
 
@@ -159,6 +209,8 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
         wholesale_price_cents: prodForm.wholesaleStr.trim() ? toCents(prodForm.wholesaleStr) : null,
         min_stock_level: Number(prodForm.minStock || 5),
         unit_of_measure: prodForm.unit.trim() || 'pcs',
+        thumbnail_hash: prodForm.thumbnail_hash || null,
+        thumbnail_url: prodForm.thumbnail_url || null,
         is_frequently_sold: prodForm.is_frequently_sold,
         is_active: prodForm.is_active,
         version: nextVer,
@@ -381,7 +433,9 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
                 id: '', name: '', name_si: '', sku: `FW-${Date.now().toString().slice(-6)}`,
                 barcode: `200${Math.floor(100000000 + Math.random() * 899999999)}`,
                 category_id: categories[0]?.id || '', supplier_id: '', purchaseStr: '0', retailStr: '0',
-                wholesaleStr: '', stockQty: '0', minStock: '5', unit: 'pcs', is_frequently_sold: false, is_active: true, version: 1,
+                wholesaleStr: '', stockQty: '0', minStock: '5', unit: 'pcs',
+                thumbnail_hash: '', thumbnail_url: '', thumbnail_preview: '',
+                is_frequently_sold: false, is_active: true, version: 1,
               });
               setProdFormOpen(true);
             }}
@@ -432,7 +486,11 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
                           retailStr: (p.retail_price_cents / 100).toFixed(2),
                           wholesaleStr: p.wholesale_price_cents ? (p.wholesale_price_cents / 100).toFixed(2) : '',
                           stockQty: String(p.stock_qty), minStock: String(p.min_stock_level),
-                          unit: p.unit_of_measure || 'pcs', is_frequently_sold: Boolean(p.is_frequently_sold),
+                          unit: p.unit_of_measure || 'pcs',
+                          thumbnail_hash: p.thumbnail_hash || '',
+                          thumbnail_url: p.thumbnail_url || '',
+                          thumbnail_preview: p.thumbnail_url || '',
+                          is_frequently_sold: Boolean(p.is_frequently_sold),
                           is_active: p.is_active, version: p.version || 1,
                         });
                         setProdFormOpen(true);
@@ -511,6 +569,16 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
                 <div><label className="font-semibold">Min Stock Alert Level</label><input type="number" value={prodForm.minStock} onChange={(e) => setProdForm({ ...prodForm, minStock: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
                 {!prodForm.id && <div><label className="font-semibold">Opening Stock Qty</label><input type="number" value={prodForm.stockQty} onChange={(e) => setProdForm({ ...prodForm, stockQty: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>}
                 <div><label className="font-semibold">Unit</label><input value={prodForm.unit} onChange={(e) => setProdForm({ ...prodForm, unit: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
+                <div className="sm:col-span-2 rounded-lg border border-dashed border-slate-300 p-2.5 bg-slate-50 flex flex-wrap items-center gap-3">
+                  {prodForm.thumbnail_preview && (
+                    <img src={prodForm.thumbnail_preview} alt="Thumbnail preview" className="h-12 w-12 rounded-lg object-cover border" />
+                  )}
+                  <div className="flex-1 min-w-[200px]">
+                    <label className="font-semibold block text-[#172554]">Compressed WebP Thumbnail (30–95 KB · Storage Deduplicated)</label>
+                    <input type="file" accept="image/*" disabled={thumbUploading} onChange={(e) => void handleWebThumbUpload(e.target.files?.[0])} className="mt-1 block text-[11px]" />
+                    <p className="text-[10px] text-slate-500 mt-0.5">Uploads only compressed WebP to <code>product-thumbs</code> bucket (high-res stays local on Shop PC).</p>
+                  </div>
+                </div>
                 <label className="inline-flex items-center gap-2 font-semibold"><input type="checkbox" checked={prodForm.is_frequently_sold} onChange={(e) => setProdForm({ ...prodForm, is_frequently_sold: e.target.checked })} /> Quick POS Favorite</label>
                 <label className="inline-flex items-center gap-2 font-semibold"><input type="checkbox" checked={prodForm.is_active} onChange={(e) => setProdForm({ ...prodForm, is_active: e.target.checked })} /> Active (uncheck to Archive)</label>
               </div>
@@ -743,7 +811,7 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
     <div className="space-y-4 text-xs">
       <div className="rounded-xl bg-white border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1.5">
-          {(['TODAY', 'LAST_7', 'THIS_MONTH', 'LAST_3_MONTHS', 'ALL'] as const).map((p) => (
+          {(['TODAY', 'LAST_7', 'LAST_30', 'THIS_MONTH', 'LAST_3_MONTHS', 'ALL'] as const).map((p) => (
             <button key={p} type="button" onClick={() => setSalePreset(p)} className={`rounded-lg px-2.5 py-1.5 font-bold ${salePreset === p ? 'bg-[#172554] text-white' : 'bg-slate-100 text-slate-700'}`}>{p.replace(/_/g, ' ')}</button>
           ))}
         </div>

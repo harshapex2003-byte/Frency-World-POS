@@ -136,6 +136,8 @@ contextBridge.exposeInMainWorld('frencyApi', {
     verify: (token: string, filePath: string, checksum?: string) => invoke('bak:verify', token, filePath, checksum),
     restore: (token: string, filePath?: string, passphrase?: string) =>
       invoke('bak:restore', token, filePath, passphrase),
+    getStorageStats: (token: string) => invoke('bak:getStorageStats', token),
+    runSafeCleanup: (token: string) => invoke('bak:runSafeCleanup', token),
   },
   sync: {
     status: (token: string) => invoke('sync:status', token),

@@ -77,6 +77,8 @@ export class InventoryService {
     const now = new Date().toISOString();
     const id = input.id || crypto.randomUUID();
     const barcode = input.barcode.trim() || this.generateUniqueBarcode();
+    const thumbHash = input.thumbnailHash ??
+      (input.thumbnailDataUrl ? crypto.createHash('sha256').update(input.thumbnailDataUrl).digest('hex').slice(0, 32) : null);
 
     // Unique barcode validation
     const dupBarcode = this.db
@@ -117,7 +119,8 @@ export class InventoryService {
               name = ?, name_si = ?, sku = ?, barcode = ?, category_id = ?, brand_id = ?, supplier_id = ?,
               purchase_price_cents = ?, retail_price_cents = ?, wholesale_price_cents = ?,
               stock_qty = ?, min_stock_level = ?, unit_of_measure = ?, size = ?, colour = ?,
-              variant_group = ?, image_data_url = ?, is_frequently_sold = ?, is_active = ?,
+              variant_group = ?, image_data_url = ?, thumbnail_data_url = ?, thumbnail_hash = ?, thumbnail_url = ?,
+              is_frequently_sold = ?, is_active = ?,
               version = COALESCE(version, 1) + 1, updated_at = ?
              WHERE id = ?`
           )
@@ -139,6 +142,9 @@ export class InventoryService {
             input.colour,
             input.variantGroup,
             input.imageDataUrl,
+            input.thumbnailDataUrl ?? null,
+            thumbHash,
+            input.thumbnailUrl ?? null,
             input.isFrequentlySold ? 1 : 0,
             input.isActive ? 1 : 0,
             now,
@@ -151,8 +157,9 @@ export class InventoryService {
               id, name, name_si, sku, barcode, category_id, brand_id, supplier_id,
               purchase_price_cents, retail_price_cents, wholesale_price_cents,
               stock_qty, min_stock_level, unit_of_measure, size, colour, variant_group,
-              image_data_url, is_frequently_sold, is_active, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              image_data_url, thumbnail_data_url, thumbnail_hash, thumbnail_url,
+              is_frequently_sold, is_active, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             id,
@@ -173,6 +180,9 @@ export class InventoryService {
             input.colour,
             input.variantGroup,
             input.imageDataUrl,
+            input.thumbnailDataUrl ?? null,
+            thumbHash,
+            input.thumbnailUrl ?? null,
             input.isFrequentlySold ? 1 : 0,
             input.isActive ? 1 : 0,
             now,
@@ -195,12 +205,13 @@ export class InventoryService {
       const verRow = this.db.prepare('SELECT version FROM products WHERE id = ?').get(id);
       const ver = Number(verRow?.version || 1);
       if (saved) {
+        const { imageDataUrl: _localOnly, ...cloudSafe } = saved;
         this.db
           .prepare(
             `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
              VALUES (?, 'PRODUCT', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
           )
-          .run(crypto.randomUUID(), id, ver, JSON.stringify({ ...saved, version: ver, isNew: !existing }), now);
+          .run(crypto.randomUUID(), id, ver, JSON.stringify({ ...cloudSafe, version: ver, isNew: !existing }), now);
       }
     });
 
@@ -818,12 +829,13 @@ export class InventoryService {
     if (!saved) return;
     const verRow = this.db.prepare('SELECT version FROM products WHERE id = ?').get(productId);
     const ver = Number(verRow?.version || 1);
+    const { imageDataUrl: _localOnly, ...cloudSafe } = saved;
     this.db
       .prepare(
         `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
          VALUES (?, 'PRODUCT', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
       )
-      .run(crypto.randomUUID(), productId, ver, JSON.stringify({ ...saved, version: ver }), now);
+      .run(crypto.randomUUID(), productId, ver, JSON.stringify({ ...cloudSafe, version: ver }), now);
   }
 
   private mapProduct(r: Record<string, unknown>): Product {
@@ -849,6 +861,9 @@ export class InventoryService {
       colour: String(r.colour || ''),
       variantGroup: String(r.variant_group || ''),
       imageDataUrl: r.image_data_url ? String(r.image_data_url) : null,
+      thumbnailDataUrl: r.thumbnail_data_url ? String(r.thumbnail_data_url) : null,
+      thumbnailHash: r.thumbnail_hash ? String(r.thumbnail_hash) : null,
+      thumbnailUrl: r.thumbnail_url ? String(r.thumbnail_url) : null,
       isFrequentlySold: Number(r.is_frequently_sold) === 1,
       isActive: Number(r.is_active) === 1,
       createdAt: String(r.created_at),

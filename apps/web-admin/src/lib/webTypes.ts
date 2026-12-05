@@ -61,6 +61,8 @@ export interface WebProductRow {
   size?: string;
   colour?: string;
   variant_group?: string;
+  thumbnail_hash?: string | null;
+  thumbnail_url?: string | null;
   is_frequently_sold?: boolean;
   is_active: boolean;
   version?: number;

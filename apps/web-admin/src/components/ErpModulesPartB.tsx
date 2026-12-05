@@ -108,6 +108,16 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
   const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
   const [mfaQr, setMfaQr] = useState<string | null>(null);
   const [mfaCode, setMfaCode] = useState('');
+  const [supaUsage, setSupaUsage] = useState<{
+    db_bytes: number;
+    storage_bytes: number;
+    storage_object_count: number;
+    db_quota_bytes: number;
+    storage_quota_bytes: number;
+    sales_count: number;
+    products_count: number;
+    measured_at: string;
+  } | null>(null);
 
   // Report computations
   const reportData = useMemo(() => {
@@ -657,9 +667,51 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
     );
   }
 
-  // OPERATIONS (Remote Print Queue, Conflicts, Devices, Backups, Audits, 2FA MFA)
+  // OPERATIONS (Remote Print Queue, Conflicts, Devices, Backups, Supabase Usage, Audits, 2FA MFA)
+  const fetchSupaUsage = async () => {
+    const { data, error } = await supabase.rpc('get_supabase_storage_stats');
+    if (error) onStatus(error.message);
+    else setSupaUsage(data as typeof supaUsage);
+  };
+  const dbPct = supaUsage ? Math.round((supaUsage.db_bytes / Math.max(1, supaUsage.db_quota_bytes)) * 100) : 0;
+  const stPct = supaUsage ? Math.round((supaUsage.storage_bytes / Math.max(1, supaUsage.storage_quota_bytes)) * 100) : 0;
+  const maxPct = Math.max(dbPct, stPct);
+
   return (
     <div className="space-y-4 text-xs">
+      <div className="rounded-xl bg-white border border-slate-200 p-4 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-extrabold text-[#172554]">Supabase Usage &amp; Storage Policy Monitor</h3>
+            <p className="text-slate-500">Full SQLite backups remain compressed locally; Supabase stores structured sync data + compressed WebP thumbnails only.</p>
+          </div>
+          <button type="button" onClick={() => void fetchSupaUsage()} className="rounded-lg bg-[#172554] px-3 py-1.5 font-bold text-white">
+            Measure Cloud Usage
+          </button>
+        </div>
+        {supaUsage && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+            <div className="rounded-lg bg-slate-50 p-2.5 border">
+              <div className="text-slate-500">PostgreSQL Database</div>
+              <div className="font-extrabold text-[#172554]">{(supaUsage.db_bytes / (1024 * 1024)).toFixed(2)} MB / 500 MB</div>
+              <div className="text-[11px]">{dbPct}% of reference tier</div>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2.5 border">
+              <div className="text-slate-500">Thumbnail Bucket</div>
+              <div className="font-extrabold text-[#172554]">{(supaUsage.storage_bytes / 1024).toFixed(1)} KB ({supaUsage.storage_object_count} WebP)</div>
+              <div className="text-[11px]">{stPct}% of 1 GB limit</div>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2.5 border">
+              <div className="text-slate-500">Synced Business Rows</div>
+              <div className="font-extrabold text-[#172554]">{supaUsage.sales_count} sales · {supaUsage.products_count} prods</div>
+            </div>
+            <div className={`rounded-lg p-2.5 border font-bold ${maxPct >= 95 ? 'bg-red-50 text-[#DC2626]' : maxPct >= 85 ? 'bg-amber-50 text-[#D97706]' : maxPct >= 70 ? 'bg-yellow-50 text-amber-800' : 'bg-emerald-50 text-[#16A34A]'}`}>
+              Threshold Alert: {maxPct >= 95 ? 'CRITICAL (>=95%)' : maxPct >= 85 ? 'WARNING (>=85%)' : maxPct >= 70 ? 'NOTICE (>=70%)' : `OK (${maxPct}%)`}
+            </div>
+          </div>
+        )}
+      </div>
+
       {conflicts.filter((c) => c.resolution_status === 'OPEN').length > 0 && (
         <div className="rounded-xl bg-amber-50 border border-amber-300 p-4 space-y-2">
           <h3 className="text-sm font-extrabold text-amber-900 flex items-center gap-2"><AlertTriangle className="h-4 w-4 text-[#D97706]" /> Bidirectional Sync Conflicts</h3>
