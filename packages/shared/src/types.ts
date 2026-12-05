@@ -399,3 +399,34 @@ export interface ThermalDailySummaryData {
   expensesCents: number;
   refundsCents: number;
 }
+
+export type SyncHealthBadge =
+  | 'ONLINE_SYNCED'
+  | 'SYNCING'
+  | 'PENDING'
+  | 'OFFLINE'
+  | 'FAILED'
+  | 'CONFLICT';
+
+export type RemotePrintJobStatus =
+  | 'PENDING'
+  | 'PROCESSING'
+  | 'SUBMITTED'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'EXPIRED';
+
+export interface SyncConflictRecord {
+  id: string;
+  entityType: string;
+  entityId: string;
+  entityLabel: string;
+  localVersion: number;
+  remoteVersion: number;
+  localPayload: Record<string, unknown>;
+  remotePayload: Record<string, unknown>;
+  resolutionStatus: 'OPEN' | 'RESOLVED_LOCAL' | 'RESOLVED_REMOTE' | 'MERGED';
+  resolvedBy?: string | null;
+  detectedAt: string;
+  resolvedAt?: string | null;
+}

@@ -38,13 +38,13 @@ interface DashboardData {
 }
 
 export const AdminDashboardPage: React.FC = () => {
-  const { session, isOnline, setActiveRoute } = useApp();
+  const { session, isOnline, syncRevision, setActiveRoute } = useApp();
   const [data, setData] = useState<DashboardData | null>(null);
 
   useEffect(() => {
     if (!session?.token) return;
     void window.frencyApi.ops.getDashboard(session.token).then((d) => setData(d as unknown as DashboardData));
-  }, [session?.token]);
+  }, [session?.token, syncRevision]);
 
   if (!data) return <div className="p-8 text-sm text-slate-500">Loading Frency World business metrics...</div>;
 

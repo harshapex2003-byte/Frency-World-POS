@@ -50,6 +50,68 @@ function initializeBackend() {
   operationsService = new OperationsService(db);
   printerService = new PrinterService(db, pdfDir);
   syncService = new SyncService(db, app.getVersion());
+  syncService.setHooks({
+    onStatusChanged: (st) => {
+      mainWindow?.webContents.send('sync:statusChanged', st);
+    },
+    onDataUpdated: (entities) => {
+      mainWindow?.webContents.send('sync:dataUpdated', entities);
+    },
+    onRemotePrintJob: async (job) => {
+      const settings = operationsService.getSettings();
+      const systemActor = {
+        id: 'remote-admin',
+        username: 'web-admin',
+        fullName: job.requested_by || 'Web Admin Remote Print',
+        role: 'SUPER_ADMIN' as const,
+        permissions: [],
+        isActive: true,
+        hasPin: false,
+        lastLoginAt: null,
+        createdAt: job.created_at,
+        updatedAt: job.created_at,
+      };
+      if (job.doc_type === 'A4_INVOICE' && job.sale_id) {
+        const sale = billingService.getSaleById(job.sale_id);
+        return printerService.printA4Invoice(systemActor, { settings, sale }, settings.defaultA4Printer);
+      }
+      if (job.doc_type === 'PAYMENT_RECEIPT' && job.payload_json?.payment) {
+        return printerService.printCustomerPaymentThermal(
+          {
+            settings,
+            payment: job.payload_json.payment as Parameters<typeof printerService.printCustomerPaymentThermal>[0]['payment'],
+            language: settings.defaultLanguage,
+          },
+          job.paper_size || settings.defaultPaperSize,
+          settings.defaultReceiptPrinter,
+          settings.silentPrintReceipt
+        );
+      }
+      if (job.sale_id) {
+        const sale = billingService.getSaleById(job.sale_id);
+        return printerService.printThermalReceipt(
+          systemActor,
+          { settings, sale, language: settings.defaultLanguage },
+          {
+            paperSize: job.paper_size || settings.defaultPaperSize,
+            printerName: settings.defaultReceiptPrinter,
+            copies: job.copies || settings.receiptCopies,
+            silent: settings.silentPrintReceipt,
+            openCashDrawer: sale.paymentMethod === 'CASH' && settings.openCashDrawerOnCash,
+            autoCut: settings.autoCutReceipt,
+          }
+        );
+      }
+      const html = String(job.payload_json?.html || '');
+      if (!html) return { success: false, error: 'Missing print payload or sale_id' };
+      return printerService.printThermalHtmlDirect(
+        html,
+        job.paper_size || settings.defaultPaperSize,
+        settings.defaultReceiptPrinter,
+        settings.silentPrintReceipt
+      );
+    },
+  });
   backupService = new BackupService(db, defaultBackupDir, async () => {
     initializeBackend();
   });
@@ -731,6 +793,15 @@ function registerIpcHandlers() {
   ipcMain.handle('sync:signInCloud', (_e, token: string, email: string, password: string) => {
     authService.requirePermission(token, 'sync.manage');
     return syncService.signInCloudOwner(email, password);
+  });
+  ipcMain.handle('sync:listConflicts', (_e, token: string) => {
+    authService.getSession(token);
+    return syncService.listConflicts();
+  });
+  ipcMain.handle('sync:resolveConflict', (_e, token: string, conflictId: string, choice: 'RESOLVED_LOCAL' | 'RESOLVED_REMOTE') => {
+    const session = authService.requirePermission(token, 'sync.manage');
+    syncService.resolveConflict(conflictId, choice, session.user.fullName);
+    return syncService.listConflicts();
   });
 
   // Software Updates

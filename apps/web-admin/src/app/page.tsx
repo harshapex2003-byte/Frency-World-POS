@@ -9,172 +9,204 @@ import {
   Cloud,
   CloudOff,
   LogOut,
+  Menu,
   RefreshCw,
-  Shield,
-  TrendingUp,
-  Users,
   ShoppingCart,
+  TrendingUp,
+  X,
 } from 'lucide-react';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { DocumentModal } from '@/components/DocumentModal';
+import { ErpModulesPartA } from '@/components/ErpModulesPartA';
+import { ErpModulesPartB } from '@/components/ErpModulesPartB';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
+import type {
+  WebAuditRow,
+  WebBackupRow,
+  WebCategoryRow,
+  WebConflictRow,
+  WebCustomerPaymentRow,
+  WebCustomerRow,
+  WebDeviceRow,
+  WebExpenseRow,
+  WebProductRow,
+  WebRemotePrintJobRow,
+  WebReturnRow,
+  WebSaleRow,
+  WebSettingsRow,
+  WebStaffRow,
+  WebStockCountRow,
+  WebStockMovementRow,
+  WebSupplierRow,
+} from '@/lib/webTypes';
 
-interface DeviceRow {
-  id: string;
-  name: string;
-  counter_number: string;
-  app_version: string;
-  latest_version?: string | null;
-  update_available?: boolean;
-  download_status?: string;
-  install_status?: string;
-  last_update_at?: string | null;
-  update_error?: string | null;
-  is_online: boolean;
-  last_seen_at: string;
-  last_sync_at: string | null;
-  last_backup_at: string | null;
-  pending_sync_count: number;
-}
+type AdminTab =
+  | 'OVERVIEW'
+  | 'SALES'
+  | 'INVENTORY'
+  | 'CATEGORIES'
+  | 'STOCK_COUNTS'
+  | 'CUSTOMERS_CREDIT'
+  | 'SUPPLIERS'
+  | 'EXPENSES'
+  | 'REPORTS'
+  | 'STAFF'
+  | 'SETTINGS'
+  | 'OPERATIONS';
 
-interface SaleSyncRow {
-  id: string;
-  bill_number: string;
-  invoice_number: string | null;
-  cashier_name: string;
-  customer_name: string | null;
-  payment_method: string;
-  payment_status: string;
-  total_discount_cents: number;
-  grand_total_cents: number;
-  outstanding_cents: number;
-  gross_profit_cents: number;
-  created_at: string;
-}
-
-interface ProductSyncRow {
-  id: string;
-  name: string;
-  sku: string;
-  retail_price_cents: number;
-  purchase_price_cents: number;
-  stock_qty: number;
-  min_stock_level: number;
-}
-
-interface ExpenseSyncRow {
-  id: string;
-  category: string;
-  description: string;
-  amount_cents: number;
-  expense_date: string;
-}
-
-interface StaffSyncRow {
-  id: string;
-  username: string;
-  full_name: string;
-  role: string;
-  is_active: boolean;
-  last_login_at: string | null;
-}
-
-interface CustomerSyncRow {
-  id: string;
-  name: string;
-  phone: string;
-  credit_limit_cents: number;
-  outstanding_balance_cents: number;
-}
-
-interface CustomerPaymentSyncRow {
-  id: string;
-  receipt_number: string;
-  customer_name: string;
-  amount_cents: number;
-  method: string;
-  created_at: string;
-}
+const NAV_TABS: Array<{ id: AdminTab; label: string }> = [
+  { id: 'OVERVIEW', label: 'Overview' },
+  { id: 'SALES', label: 'Sales & Returns' },
+  { id: 'INVENTORY', label: 'Products & Stock' },
+  { id: 'CATEGORIES', label: 'Categories' },
+  { id: 'STOCK_COUNTS', label: 'Stock Counts' },
+  { id: 'CUSTOMERS_CREDIT', label: 'Customers & Credit' },
+  { id: 'SUPPLIERS', label: 'Suppliers' },
+  { id: 'EXPENSES', label: 'Expenses' },
+  { id: 'REPORTS', label: 'Reports & Export' },
+  { id: 'STAFF', label: 'Staff & RBAC' },
+  { id: 'SETTINGS', label: 'Settings & Templates' },
+  { id: 'OPERATIONS', label: 'Print Queue, Sync & 2FA' },
+];
 
 export default function RemoteAdminDashboardPage() {
   const router = useRouter();
   const supabase = useMemo(() => getSupabaseBrowserClient(), []);
 
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'OVERVIEW' | 'SALES' | 'CREDIT' | 'STOCK' | 'EXPENSES' | 'STAFF' | 'SECURITY'>('OVERVIEW');
-  const [devices, setDevices] = useState<DeviceRow[]>([]);
-  const [sales, setSales] = useState<SaleSyncRow[]>([]);
-  const [products, setProducts] = useState<ProductSyncRow[]>([]);
-  const [expenses, setExpenses] = useState<ExpenseSyncRow[]>([]);
-  const [staff, setStaff] = useState<StaffSyncRow[]>([]);
-  const [customers, setCustomers] = useState<CustomerSyncRow[]>([]);
-  const [creditPayments, setCreditPayments] = useState<CustomerPaymentSyncRow[]>([]);
-  const [mfaQr, setMfaQr] = useState<string | null>(null);
-  const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
-  const [mfaVerifyCode, setMfaVerifyCode] = useState('');
+  const [syncing, setSyncing] = useState(false);
+  const [realtimeLive, setRealtimeLive] = useState(false);
+  const [browserOnline, setBrowserOnline] = useState(true);
+  const [lastFetchedAt, setLastFetchedAt] = useState<string | null>(null);
+  const [tab, setTab] = useState<AdminTab>('OVERVIEW');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [devices, setDevices] = useState<WebDeviceRow[]>([]);
+  const [sales, setSales] = useState<WebSaleRow[]>([]);
+  const [products, setProducts] = useState<WebProductRow[]>([]);
+  const [categories, setCategories] = useState<WebCategoryRow[]>([]);
+  const [customers, setCustomers] = useState<WebCustomerRow[]>([]);
+  const [creditPayments, setCreditPayments] = useState<WebCustomerPaymentRow[]>([]);
+  const [suppliers, setSuppliers] = useState<WebSupplierRow[]>([]);
+  const [expenses, setExpenses] = useState<WebExpenseRow[]>([]);
+  const [staff, setStaff] = useState<WebStaffRow[]>([]);
+  const [settings, setSettings] = useState<WebSettingsRow | null>(null);
+  const [movements, setMovements] = useState<WebStockMovementRow[]>([]);
+  const [stockCounts, setStockCounts] = useState<WebStockCountRow[]>([]);
+  const [returnsList, setReturnsList] = useState<WebReturnRow[]>([]);
+  const [printJobs, setPrintJobs] = useState<WebRemotePrintJobRow[]>([]);
+  const [backups, setBackups] = useState<WebBackupRow[]>([]);
+  const [conflicts, setConflicts] = useState<WebConflictRow[]>([]);
+  const [audits, setAudits] = useState<WebAuditRow[]>([]);
+
   const [statusMsg, setStatusMsg] = useState('');
+  const [syncErr, setSyncErr] = useState<string | null>(null);
+  const [docSale, setDocSale] = useState<WebSaleRow | null>(null);
+  const [docPay, setDocPay] = useState<WebCustomerPaymentRow | null>(null);
 
   const fetchAll = useCallback(async () => {
-    if (!supabase) {
+    if (!supabase) return;
+    setSyncing(true);
+    try {
+      const { data: userRes } = await supabase.auth.getUser();
+      if (!userRes.user) {
+        router.push('/login');
+        return;
+      }
+
+      const [
+        devRes, salRes, prodRes, catRes, custRes, cpayRes, supRes, expRes, stfRes, setRes, movRes, scRes, retRes, pjRes, bakRes, confRes, audRes,
+      ] = await Promise.all([
+        supabase.from('shop_devices').select('*').order('last_seen_at', { ascending: false }),
+        supabase.from('sales_sync').select('*').order('created_at', { ascending: false }).limit(500),
+        supabase.from('products_sync').select('*').order('name', { ascending: true }),
+        supabase.from('categories_sync').select('*').order('display_order', { ascending: true }),
+        supabase.from('customers_sync').select('*').order('name', { ascending: true }),
+        supabase.from('customer_payments_sync').select('*').order('created_at', { ascending: false }).limit(200),
+        supabase.from('suppliers_sync').select('*').order('name', { ascending: true }),
+        supabase.from('expenses_sync').select('*').order('created_at', { ascending: false }).limit(200),
+        supabase.from('staff_accounts_sync').select('*').order('username', { ascending: true }),
+        supabase.from('business_settings_sync').select('*').eq('id', 'default').maybeSingle(),
+        supabase.from('stock_movements_sync').select('*').order('created_at', { ascending: false }).limit(200),
+        supabase.from('stock_counts_sync').select('*').order('created_at', { ascending: false }).limit(50),
+        supabase.from('returns_sync').select('*').order('created_at', { ascending: false }).limit(100),
+        supabase.from('remote_print_jobs').select('*').order('created_at', { ascending: false }).limit(50),
+        supabase.from('backup_records_sync').select('*').order('created_at', { ascending: false }).limit(30),
+        supabase.from('sync_conflicts_sync').select('*').order('detected_at', { ascending: false }).limit(50),
+        supabase.from('audit_logs_sync').select('*').order('created_at', { ascending: false }).limit(100),
+      ]);
+
+      setDevices((devRes.data as WebDeviceRow[]) || []);
+      setSales((salRes.data as WebSaleRow[]) || []);
+      setProducts((prodRes.data as WebProductRow[]) || []);
+      setCategories((catRes.data as WebCategoryRow[]) || []);
+      setCustomers((custRes.data as WebCustomerRow[]) || []);
+      setCreditPayments((cpayRes.data as WebCustomerPaymentRow[]) || []);
+      setSuppliers((supRes.data as WebSupplierRow[]) || []);
+      setExpenses((expRes.data as WebExpenseRow[]) || []);
+      setStaff((stfRes.data as WebStaffRow[]) || []);
+      setSettings((setRes.data as WebSettingsRow) || null);
+      setMovements((movRes.data as WebStockMovementRow[]) || []);
+      setStockCounts((scRes.data as WebStockCountRow[]) || []);
+      setReturnsList((retRes.data as WebReturnRow[]) || []);
+      setPrintJobs((pjRes.data as WebRemotePrintJobRow[]) || []);
+      setBackups((bakRes.data as WebBackupRow[]) || []);
+      setConflicts((confRes.data as WebConflictRow[]) || []);
+      setAudits((audRes.data as WebAuditRow[]) || []);
+      setLastFetchedAt(new Date().toISOString());
+      setSyncErr(null);
+    } catch (err) {
+      setSyncErr(err instanceof Error ? err.message : 'Sync fetch failed');
+    } finally {
+      setSyncing(false);
       setLoading(false);
-      return;
     }
-    const { data: userRes } = await supabase.auth.getUser();
-    if (!userRes.user) {
-      router.push('/login');
-      return;
-    }
-
-    const [devRes, salRes, prodRes, expRes, stfRes, custRes, payRes] = await Promise.all([
-      supabase.from('shop_devices').select('*').order('last_seen_at', { ascending: false }),
-      supabase.from('sales_sync').select('*').order('created_at', { ascending: false }).limit(500),
-      supabase.from('products_sync').select('*').order('name', { ascending: true }),
-      supabase.from('expenses_sync').select('*').order('created_at', { ascending: false }).limit(200),
-      supabase.from('staff_accounts_sync').select('*').order('full_name', { ascending: true }),
-      supabase.from('customers_sync').select('*').order('outstanding_balance_cents', { ascending: false }),
-      supabase.from('customer_payments_sync').select('*').order('created_at', { ascending: false }).limit(200),
-    ]);
-
-    setDevices((devRes.data as DeviceRow[]) || []);
-    setSales((salRes.data as SaleSyncRow[]) || []);
-    setProducts((prodRes.data as ProductSyncRow[]) || []);
-    setExpenses((expRes.data as ExpenseSyncRow[]) || []);
-    setStaff((stfRes.data as StaffSyncRow[]) || []);
-    setCustomers((custRes.data as CustomerSyncRow[]) || []);
-    setCreditPayments((payRes.data as CustomerPaymentSyncRow[]) || []);
-    setLoading(false);
   }, [supabase, router]);
 
   useEffect(() => {
+    setBrowserOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
+    const onOn = () => setBrowserOnline(true);
+    const onOff = () => setBrowserOnline(false);
+    window.addEventListener('online', onOn);
+    window.addEventListener('offline', onOff);
+
     void fetchAll();
     if (!supabase) return;
 
+    const trigger = () => void fetchAll();
     const channel = supabase
-      .channel('frency-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'sales_sync' }, () => void fetchAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'products_sync' }, () => void fetchAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'shop_devices' }, () => void fetchAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses_sync' }, () => void fetchAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'staff_accounts_sync' }, () => void fetchAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'business_settings_sync' }, () => void fetchAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'backup_records_sync' }, () => void fetchAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'categories_sync' }, () => void fetchAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'customers_sync' }, () => void fetchAll())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'customer_payments_sync' }, () => void fetchAll())
-      .subscribe();
+      .channel('frency-erp-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'shop_devices' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'sales_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'products_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'categories_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'customers_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'customer_payments_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'staff_accounts_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_counts_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'returns_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'remote_print_jobs' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'sync_conflicts_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'business_settings_sync' }, trigger)
+      .subscribe((st) => setRealtimeLive(st === 'SUBSCRIBED'));
 
     return () => {
+      window.removeEventListener('online', onOn);
+      window.removeEventListener('offline', onOff);
       void supabase.removeChannel(channel);
     };
   }, [supabase, fetchAll]);
 
   if (!supabase) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 bg-[#F8FAFC]">
-        <div className="max-w-lg rounded-2xl bg-white p-6 border border-slate-200 shadow-sm space-y-2">
-          <h1 className="text-lg font-extrabold text-[#172554]">Frency World Remote Admin Setup Required</h1>
-          <p className="text-sm text-slate-600">
-            Set <code className="bg-slate-100 px-1.5 py-0.5 rounded">NEXT_PUBLIC_SUPABASE_URL</code> and{' '}
-            <code className="bg-slate-100 px-1.5 py-0.5 rounded">NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code> in{' '}
-            <code className="bg-slate-100 px-1.5 py-0.5 rounded">.env.local</code> or Vercel Environment Variables.
+      <div className="min-h-screen flex items-center justify-center p-6 text-center">
+        <div className="max-w-md rounded-2xl bg-white p-6 shadow border border-slate-200">
+          <h1 className="text-lg font-extrabold text-[#172554]">Supabase Not Configured</h1>
+          <p className="text-xs text-slate-600 mt-2">
+            Set <code>NEXT_PUBLIC_SUPABASE_URL</code> and <code>NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code> in environment variables.
           </p>
         </div>
       </div>
@@ -182,17 +214,18 @@ export default function RemoteAdminDashboardPage() {
   }
 
   if (loading) {
-    return <div className="min-h-screen flex items-center justify-center text-sm font-bold text-[#172554]">Loading Remote Cloud Dashboard...</div>;
+    return <div className="min-h-screen flex items-center justify-center text-sm font-bold text-[#172554]">Loading Frency World Cloud ERP...</div>;
   }
 
   const primaryDevice = devices[0];
   const lastSeenMs = primaryDevice?.last_seen_at ? new Date(primaryDevice.last_seen_at).getTime() : 0;
   const shopPcOnline = Boolean(primaryDevice?.is_online && Date.now() - lastSeenMs < 3 * 60 * 1000);
+  const openConflicts = conflicts.filter((c) => c.resolution_status === 'OPEN').length + Number(primaryDevice?.conflict_count || 0);
+  const pendingShopCount = Number(primaryDevice?.pending_sync_count || 0);
 
   const now = new Date();
   const todayPrefix = now.toISOString().slice(0, 10);
   const startOf3MonthsIso = new Date(now.getFullYear(), now.getMonth() - 2, 1).toISOString();
-
   const todaySales = sales.filter((s) => s.created_at.startsWith(todayPrefix));
   const last3MSales = sales.filter((s) => s.created_at >= startOf3MonthsIso);
   const todayRevenueCents = todaySales.reduce((a, s) => a + Number(s.grand_total_cents), 0);
@@ -203,39 +236,63 @@ export default function RemoteAdminDashboardPage() {
   const stockValueCents = products.reduce((a, p) => a + Number(p.stock_qty) * Number(p.purchase_price_cents), 0);
   const totalOutstandingCreditCents = customers.reduce((a, c) => a + Number(c.outstanding_balance_cents), 0);
 
-  const toggleStaffActive = async (row: StaffSyncRow) => {
-    await supabase
-      .from('staff_accounts_sync')
-      .update({ is_active: !row.is_active, updated_at: new Date().toISOString() })
-      .eq('id', row.id);
-    setStatusMsg(`Updated ${row.full_name} active status. Will apply to Shop PC on next sync.`);
-    await fetchAll();
-  };
-
-  const enrollMfa = async () => {
-    const { data, error } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'Owner Authenticator' });
-    if (error) {
-      setStatusMsg(error.message);
-      return;
-    }
-    setMfaFactorId(data.id);
-    setMfaQr(data.totp.qr_code);
-  };
+  const monthlyMap = new Map<string, { month: string; Sales: number; Profit: number }>();
+  for (const s of last3MSales) {
+    const m = s.created_at.slice(0, 7);
+    const cur = monthlyMap.get(m) || { month: m, Sales: 0, Profit: 0 };
+    cur.Sales += Math.round(Number(s.grand_total_cents) / 100);
+    cur.Profit += Math.round(Number(s.gross_profit_cents) / 100);
+    monthlyMap.set(m, cur);
+  }
+  const chartData = Array.from(monthlyMap.values()).sort((a, b) => a.month.localeCompare(b.month));
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
-      <header className="bg-[#172554] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow">
+      <header className="bg-[#172554] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow sticky top-0 z-30">
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            className="lg:hidden rounded-lg bg-white/10 p-2"
+            aria-label="Toggle navigation"
+          >
+            {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          </button>
           <div className="h-9 w-9 rounded-lg bg-white text-[#172554] font-extrabold flex items-center justify-center border-b-4 border-[#DB2777]">
             FW
           </div>
           <div>
-            <h1 className="text-base font-extrabold leading-tight">Frency World — 24/7 Cloud Admin</h1>
-            <p className="text-[11px] text-slate-300">Harsh Apex Digital Solutions</p>
+            <h1 className="text-sm sm:text-base font-extrabold leading-tight">Frency World — Full Cloud POS &amp; ERP</h1>
+            <p className="text-[11px] text-slate-300">Harsh Apex Digital Solutions · V9.0</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-bold ${
+              !browserOnline || syncErr
+                ? 'bg-[#DC2626] text-white'
+                : openConflicts > 0
+                ? 'bg-amber-500 text-white'
+                : syncing
+                ? 'bg-blue-500 text-white'
+                : realtimeLive
+                ? 'bg-[#16A34A]/30 text-emerald-100'
+                : 'bg-white/15 text-slate-100'
+            }`}
+          >
+            {syncErr || !browserOnline
+              ? 'Sync Offline / Error'
+              : openConflicts > 0
+              ? `${openConflicts} Conflict(s)`
+              : syncing
+              ? 'Syncing...'
+              : pendingShopCount > 0
+              ? `${pendingShopCount} Shop Pending`
+              : realtimeLive
+              ? 'Synced (Realtime Live)'
+              : 'All Changes Synced'}
+          </span>
           <button
             type="button"
             onClick={() => router.push('/pos')}
@@ -248,7 +305,7 @@ export default function RemoteAdminDashboardPage() {
             onClick={() => void fetchAll()}
             className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-3 py-1.5 font-semibold"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} /> Refresh
           </button>
           <button
             type="button"
@@ -264,7 +321,7 @@ export default function RemoteAdminDashboardPage() {
       </header>
 
       <div
-        className={`px-4 py-2.5 text-xs font-semibold flex flex-wrap items-center justify-between gap-2 border-b ${
+        className={`px-4 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2 border-b ${
           shopPcOnline ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'
         }`}
       >
@@ -272,31 +329,40 @@ export default function RemoteAdminDashboardPage() {
           {shopPcOnline ? <Cloud className="h-4 w-4 text-[#16A34A]" /> : <CloudOff className="h-4 w-4 text-[#D97706]" />}
           <span>
             {shopPcOnline
-              ? `Shop PC Online (${primaryDevice?.name}) — Receiving near-real-time updates`
-              : 'Shop PC Offline / Switched Off — Displaying last successfully synchronized business snapshot'}
+              ? `Shop PC Online (${primaryDevice?.name} · v${primaryDevice?.app_version}) — Bidirectional sync active`
+              : 'Shop PC Offline / Switched Off — Web changes saved safely to cloud and will sync on reconnect'}
           </span>
         </div>
         <span>
-          Last Sync: {primaryDevice?.last_sync_at ? new Date(primaryDevice.last_sync_at).toLocaleString() : 'Waiting for first sync'}
-          {primaryDevice?.last_backup_at ? ` · Last Backup: ${new Date(primaryDevice.last_backup_at).toLocaleDateString()}` : ''}
+          Last Shop Seen: {primaryDevice?.last_seen_at ? new Date(primaryDevice.last_seen_at).toLocaleString() : 'Never'} ·
+          Last Cloud Sync: {lastFetchedAt ? new Date(lastFetchedAt).toLocaleTimeString() : '-'}
         </span>
       </div>
 
-      <nav className="bg-white border-b border-slate-200 px-4 py-2 flex gap-2 overflow-x-auto text-xs font-bold">
-        {(['OVERVIEW', 'SALES', 'CREDIT', 'STOCK', 'EXPENSES', 'STAFF', 'SECURITY'] as const).map((t) => (
+      {/* Responsive Desktop Tabs + Mobile Drawer */}
+      <nav className={`${mobileMenuOpen ? 'flex' : 'hidden lg:flex'} flex-wrap bg-white border-b border-slate-200 px-3 py-2 gap-1.5 text-xs font-bold`}>
+        {NAV_TABS.map((t) => (
           <button
-            key={t}
+            key={t.id}
             type="button"
-            onClick={() => setTab(t)}
-            className={`shrink-0 rounded-lg px-3.5 py-2 ${tab === t ? 'bg-[#172554] text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+            onClick={() => {
+              setTab(t.id);
+              setMobileMenuOpen(false);
+            }}
+            className={`shrink-0 rounded-lg px-3 py-2 ${tab === t.id ? 'bg-[#172554] text-white' : 'text-slate-600 hover:bg-slate-100'}`}
           >
-            {t}
+            {t.label}
           </button>
         ))}
       </nav>
 
-      <main className="flex-1 p-4 max-w-6xl w-full mx-auto space-y-4">
-        {statusMsg && <div className="rounded-lg bg-blue-50 border border-blue-200 p-3 text-xs font-semibold text-[#172554]">{statusMsg}</div>}
+      <main className="flex-1 p-4 max-w-7xl w-full mx-auto space-y-4">
+        {statusMsg && (
+          <div className="rounded-lg bg-blue-50 border border-blue-200 p-3 text-xs font-semibold text-[#172554] flex justify-between">
+            <span>{statusMsg}</span>
+            <button type="button" onClick={() => setStatusMsg('')} className="font-bold">Dismiss</button>
+          </div>
+        )}
 
         {tab === 'OVERVIEW' && (
           <>
@@ -311,7 +377,7 @@ export default function RemoteAdminDashboardPage() {
               <div className="rounded-xl bg-white p-4 border border-slate-200 border-l-4 border-l-[#16A34A]">
                 <div className="text-[11px] font-bold uppercase text-slate-500">3-Month Gross / Net Profit</div>
                 <div className="mt-1 text-2xl font-extrabold text-[#16A34A]">{formatLkr(totalProfitCents)}</div>
-                <div className="text-xs text-slate-500 mt-1">After expenses: {formatLkr(totalProfitCents - totalExpensesCents)}</div>
+                <div className="text-xs text-slate-500 mt-1">Net after expenses: {formatLkr(totalProfitCents - totalExpensesCents)}</div>
               </div>
               <div className="rounded-xl bg-white p-4 border border-slate-200 border-l-4 border-l-[#DB2777]">
                 <div className="text-[11px] font-bold uppercase text-slate-500 flex justify-between">
@@ -322,258 +388,106 @@ export default function RemoteAdminDashboardPage() {
               </div>
               <div className="rounded-xl bg-white p-4 border border-slate-200 border-l-4 border-l-[#D97706]">
                 <div className="text-[11px] font-bold uppercase text-slate-500 flex justify-between">
-                  Low Stock Alerts <AlertTriangle className="h-4 w-4 text-[#D97706]" />
+                  Low Stock &amp; Conflicts <AlertTriangle className="h-4 w-4 text-[#D97706]" />
                 </div>
                 <div className="mt-1 text-2xl font-extrabold text-[#D97706]">{lowStock.length}</div>
-                <div className="text-xs text-slate-500 mt-1">{products.length} synced products</div>
+                <div className="text-xs text-slate-500 mt-1">{products.length} products · {openConflicts} sync conflicts</div>
               </div>
             </div>
 
+            {chartData.length > 0 && (
+              <div className="rounded-xl bg-white p-4 border border-slate-200">
+                <h2 className="text-sm font-bold text-[#172554] mb-3">Last 3 Months Sales &amp; Gross Profit</h2>
+                <div className="h-56 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData}>
+                      <CartesianGrid strokeDasharray="3 3" />
+                      <XAxis dataKey="month" />
+                      <YAxis />
+                      <Tooltip />
+                      <Bar dataKey="Sales" fill="#172554" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="Profit" fill="#16A34A" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+
             <div className="rounded-xl bg-white p-4 border border-slate-200">
-              <h2 className="text-sm font-bold text-[#172554] mb-2">Shop Terminal &amp; Software Update Status</h2>
+              <h2 className="text-sm font-bold text-[#172554] mb-2">Shop Terminal, Software Updates &amp; Quick ERP Actions</h2>
               {primaryDevice ? (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div><span className="text-slate-500">Installed Version</span><div className="font-bold">v{primaryDevice.app_version}</div></div>
                   <div><span className="text-slate-500">Latest Version</span><div className="font-bold">{primaryDevice.latest_version ? `v${primaryDevice.latest_version}` : `v${primaryDevice.app_version}`}</div></div>
-                  <div><span className="text-slate-500">Update Status</span><div className="font-bold text-[#172554]">{primaryDevice.update_available ? `${primaryDevice.download_status} / ${primaryDevice.install_status}` : 'UP TO DATE'}</div></div>
-                  <div><span className="text-slate-500">Last Update / Error</span><div className="font-bold">{primaryDevice.update_error || (primaryDevice.last_update_at ? new Date(primaryDevice.last_update_at).toLocaleDateString() : 'No errors')}</div></div>
+                  <div><span className="text-slate-500">Update Status</span><div className="font-bold">{primaryDevice.update_available ? `${primaryDevice.download_status} / ${primaryDevice.install_status}` : 'UP TO DATE'}</div></div>
+                  <div><span className="text-slate-500">Last Backup</span><div className="font-bold">{primaryDevice.last_backup_at ? new Date(primaryDevice.last_backup_at).toLocaleString() : 'None synced'}</div></div>
                 </div>
               ) : (
                 <p className="text-xs text-slate-400">Waiting for first shop terminal heartbeat.</p>
               )}
             </div>
-
-            <div className="rounded-xl bg-white p-4 border border-slate-200">
-              <h2 className="text-sm font-bold text-[#172554] mb-3">Latest Synchronized Bills</h2>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead className="border-b border-slate-200 text-left text-slate-500">
-                    <tr>
-                      <th className="py-2">Bill No</th>
-                      <th className="py-2">Cashier</th>
-                      <th className="py-2">Payment</th>
-                      <th className="py-2 text-right">Total</th>
-                      <th className="py-2 text-right">Credit Due</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {sales.slice(0, 12).map((s) => (
-                      <tr key={s.id}>
-                        <td className="py-2 font-bold text-[#172554]">{s.bill_number}</td>
-                        <td className="py-2">{s.cashier_name}</td>
-                        <td className="py-2">{s.payment_method} ({s.payment_status})</td>
-                        <td className="py-2 text-right font-bold">{formatLkr(s.grand_total_cents)}</td>
-                        <td className="py-2 text-right text-[#DC2626]">{s.outstanding_cents > 0 ? formatLkr(s.outstanding_cents) : '-'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
           </>
         )}
 
-        {tab === 'SALES' && (
-          <div className="rounded-xl bg-white p-4 border border-slate-200 overflow-x-auto">
-            <h2 className="text-sm font-bold text-[#172554] mb-3">Synchronized Sales &amp; Invoices</h2>
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 border-b text-left text-slate-600">
-                <tr>
-                  <th className="p-2.5">Bill / Invoice</th>
-                  <th className="p-2.5">Cashier</th>
-                  <th className="p-2.5">Customer</th>
-                  <th className="p-2.5 text-right">Discount</th>
-                  <th className="p-2.5 text-right">Total</th>
-                  <th className="p-2.5 text-right">Credit Due</th>
-                  <th className="p-2.5 text-right">Date</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {sales.map((s) => (
-                  <tr key={s.id}>
-                    <td className="p-2.5 font-bold text-[#172554]">{s.bill_number} {s.invoice_number ? `/ ${s.invoice_number}` : ''}</td>
-                    <td className="p-2.5">{s.cashier_name}</td>
-                    <td className="p-2.5">{s.customer_name || 'Walk-in'}</td>
-                    <td className="p-2.5 text-right text-[#DB2777]">{formatLkr(s.total_discount_cents)}</td>
-                    <td className="p-2.5 text-right font-bold">{formatLkr(s.grand_total_cents)}</td>
-                    <td className="p-2.5 text-right text-[#DC2626]">{s.outstanding_cents > 0 ? formatLkr(s.outstanding_cents) : '-'}</td>
-                    <td className="p-2.5 text-right">{new Date(s.created_at).toLocaleString()}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        {(tab === 'INVENTORY' || tab === 'CATEGORIES' || tab === 'STOCK_COUNTS' || tab === 'SALES') && (
+          <ErpModulesPartA
+            section={tab}
+            supabase={supabase}
+            products={products}
+            categories={categories}
+            suppliers={suppliers}
+            sales={sales}
+            movements={movements}
+            stockCounts={stockCounts}
+            returnsList={returnsList}
+            shopOnline={shopPcOnline}
+            onRefresh={fetchAll}
+            onOpenSaleDoc={(s) => setDocSale(s)}
+            onStatus={setStatusMsg}
+          />
         )}
 
-        {tab === 'CREDIT' && (
-          <div className="space-y-4">
-            <div className="rounded-xl bg-white p-4 border border-slate-200 overflow-x-auto">
-              <h2 className="text-sm font-bold text-[#172554] mb-3">Customer Credit Balances</h2>
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 border-b text-left">
-                  <tr>
-                    <th className="p-2.5">Customer</th>
-                    <th className="p-2.5">Phone</th>
-                    <th className="p-2.5 text-right">Limit</th>
-                    <th className="p-2.5 text-right">Outstanding</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {customers.filter((c) => c.outstanding_balance_cents > 0).map((c) => (
-                    <tr key={c.id}>
-                      <td className="p-2.5 font-bold">{c.name}</td>
-                      <td className="p-2.5">{c.phone || '-'}</td>
-                      <td className="p-2.5 text-right">{formatLkr(c.credit_limit_cents)}</td>
-                      <td className="p-2.5 text-right font-bold text-[#DC2626]">{formatLkr(c.outstanding_balance_cents)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="rounded-xl bg-white p-4 border border-slate-200 overflow-x-auto">
-              <h2 className="text-sm font-bold text-[#172554] mb-3">Recent Credit Repayments</h2>
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 border-b text-left">
-                  <tr>
-                    <th className="p-2.5">Receipt</th>
-                    <th className="p-2.5">Customer</th>
-                    <th className="p-2.5">Method</th>
-                    <th className="p-2.5 text-right">Amount</th>
-                    <th className="p-2.5 text-right">Date</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {creditPayments.map((p) => (
-                    <tr key={p.id}>
-                      <td className="p-2.5 font-bold text-[#172554]">{p.receipt_number}</td>
-                      <td className="p-2.5">{p.customer_name}</td>
-                      <td className="p-2.5">{p.method}</td>
-                      <td className="p-2.5 text-right font-bold text-[#16A34A]">{formatLkr(p.amount_cents)}</td>
-                      <td className="p-2.5 text-right">{new Date(p.created_at).toLocaleString()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {tab === 'STOCK' && (
-          <div className="rounded-xl bg-white p-4 border border-slate-200 overflow-x-auto">
-            <h2 className="text-sm font-bold text-[#172554] mb-3">Synchronized Inventory</h2>
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 border-b text-left text-slate-600">
-                <tr>
-                  <th className="p-2.5">Product</th>
-                  <th className="p-2.5">SKU</th>
-                  <th className="p-2.5 text-right">Retail</th>
-                  <th className="p-2.5 text-right">Stock</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {products.map((p) => (
-                  <tr key={p.id}>
-                    <td className="p-2.5 font-bold">{p.name}</td>
-                    <td className="p-2.5 font-mono">{p.sku}</td>
-                    <td className="p-2.5 text-right">{formatLkr(p.retail_price_cents)}</td>
-                    <td className={`p-2.5 text-right font-bold ${p.stock_qty <= p.min_stock_level ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
-                      {p.stock_qty}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {tab === 'EXPENSES' && (
-          <div className="rounded-xl bg-white p-4 border border-slate-200 overflow-x-auto">
-            <h2 className="text-sm font-bold text-[#172554] mb-3">Synchronized Expenses</h2>
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 border-b text-left text-slate-600">
-                <tr>
-                  <th className="p-2.5">Date</th>
-                  <th className="p-2.5">Category</th>
-                  <th className="p-2.5">Description</th>
-                  <th className="p-2.5 text-right">Amount</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {expenses.map((ex) => (
-                  <tr key={ex.id}>
-                    <td className="p-2.5">{ex.expense_date}</td>
-                    <td className="p-2.5 font-bold">{ex.category}</td>
-                    <td className="p-2.5">{ex.description}</td>
-                    <td className="p-2.5 text-right font-bold text-[#DC2626]">{formatLkr(ex.amount_cents)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {tab === 'STAFF' && (
-          <div className="rounded-xl bg-white p-4 border border-slate-200 space-y-3">
-            <h2 className="text-sm font-bold text-[#172554] flex items-center gap-2">
-              <Users className="h-4 w-4 text-[#DB2777]" /> Remote Staff Access Control
-            </h2>
-            <p className="text-xs text-slate-500">Changes here sync safely to the Shop PC when it connects without affecting local sales.</p>
-            <div className="divide-y text-xs">
-              {staff.map((st) => (
-                <div key={st.id} className="py-3 flex items-center justify-between">
-                  <div>
-                    <div className="font-bold">{st.full_name} ({st.username})</div>
-                    <div className="text-slate-500">{st.role}</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void toggleStaffActive(st)}
-                    className={`rounded-lg px-3 py-1.5 font-bold text-white ${st.is_active ? 'bg-[#16A34A]' : 'bg-[#DC2626]'}`}
-                  >
-                    {st.is_active ? 'Active (Click to Disable)' : 'Disabled (Click to Enable)'}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {tab === 'SECURITY' && (
-          <div className="rounded-xl bg-white p-5 border border-slate-200 space-y-4 max-w-lg text-xs">
-            <h2 className="text-sm font-bold text-[#172554] flex items-center gap-2">
-              <Shield className="h-4 w-4 text-[#DB2777]" /> Admin Two-Factor Authentication (2FA TOTP)
-            </h2>
-            <p className="text-slate-600">Protect remote cloud access with Google Authenticator / Authy.</p>
-            {!mfaQr ? (
-              <button type="button" onClick={() => void enrollMfa()} className="rounded-lg bg-[#172554] px-4 py-2.5 font-bold text-white">
-                Enable / Enroll 2FA Authenticator
-              </button>
-            ) : (
-              <div className="space-y-3">
-                <img src={mfaQr} alt="2FA QR Code" className="w-44 h-44 border rounded-lg" />
-                <div className="flex gap-2">
-                  <input maxLength={6} placeholder="Enter 6-digit code" value={mfaVerifyCode} onChange={(e) => setMfaVerifyCode(e.target.value)} className="flex-1 rounded-lg border border-slate-300 px-3 py-2" />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!mfaFactorId) return;
-                      const { data: ch } = await supabase.auth.mfa.challenge({ factorId: mfaFactorId });
-                      if (ch) {
-                        const { error } = await supabase.auth.mfa.verify({ factorId: mfaFactorId, challengeId: ch.id, code: mfaVerifyCode });
-                        setStatusMsg(error ? error.message : '2FA successfully activated!');
-                        if (!error) setMfaQr(null);
-                      }
-                    }}
-                    className="rounded-lg bg-[#16A34A] px-4 py-2 font-bold text-white"
-                  >
-                    Verify
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+        {(tab === 'CUSTOMERS_CREDIT' || tab === 'SUPPLIERS' || tab === 'EXPENSES' || tab === 'REPORTS' || tab === 'STAFF' || tab === 'SETTINGS' || tab === 'OPERATIONS') && (
+          <ErpModulesPartB
+            section={tab}
+            supabase={supabase}
+            customers={customers}
+            creditPayments={creditPayments}
+            suppliers={suppliers}
+            expenses={expenses}
+            sales={sales}
+            products={products}
+            categories={categories}
+            movements={movements}
+            returnsList={returnsList}
+            staff={staff}
+            settings={settings}
+            devices={devices}
+            printJobs={printJobs}
+            backups={backups}
+            conflicts={conflicts}
+            audits={audits}
+            onRefresh={fetchAll}
+            onOpenPaymentDoc={(p) => setDocPay(p)}
+            onStatus={setStatusMsg}
+          />
         )}
       </main>
+
+      {(docSale || docPay) && (
+        <DocumentModal
+          supabase={supabase}
+          settings={settings}
+          sale={docSale}
+          payment={docPay}
+          shopOnline={shopPcOnline}
+          onClose={() => {
+            setDocSale(null);
+            setDocPay(null);
+          }}
+          onStatus={setStatusMsg}
+        />
+      )}
     </div>
   );
 }

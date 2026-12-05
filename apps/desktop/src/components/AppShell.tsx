@@ -135,10 +135,36 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <button
               type="button"
               onClick={() => void window.frencyApi.sync.syncNow(session.token)}
-              className="rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1 font-medium text-slate-100"
-              title="Click to sync now"
+              className={`rounded-full px-2.5 py-1 font-semibold ${
+                syncStatus.conflictCount > 0
+                  ? 'bg-[#DC2626] text-white'
+                  : syncStatus.failedCount > 0 || syncStatus.lastError
+                  ? 'bg-amber-500 text-white'
+                  : syncStatus.isSyncing
+                  ? 'bg-blue-500/80 text-white'
+                  : syncStatus.pendingCount > 0
+                  ? 'bg-amber-500/30 text-amber-100'
+                  : 'bg-[#16A34A]/30 text-emerald-100'
+              }`}
+              title={
+                syncStatus.lastError
+                  ? `Sync Error: ${syncStatus.lastError}`
+                  : syncStatus.lastSyncAt
+                  ? `Last synced: ${new Date(syncStatus.lastSyncAt).toLocaleString()}`
+                  : 'Click to sync now'
+              }
             >
-              Sync: {syncStatus.pendingCount > 0 ? `${syncStatus.pendingCount} pending` : 'Synced'}
+              {syncStatus.conflictCount > 0
+                ? `${syncStatus.conflictCount} Conflict(s)`
+                : syncStatus.isSyncing
+                ? 'Syncing...'
+                : syncStatus.failedCount > 0
+                ? `${syncStatus.failedCount} Sync Failed`
+                : syncStatus.pendingCount > 0
+                ? `${syncStatus.pendingCount} Pending`
+                : syncStatus.realtimeConnected
+                ? 'Synced (Live)'
+                : 'All Changes Synced'}
             </button>
           )}
 

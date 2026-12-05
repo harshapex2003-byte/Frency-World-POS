@@ -1,11 +1,11 @@
-import React, { useEffect, useState } from 'react';
-import type { BusinessSettings } from '@frency/shared';
-import { Cloud, Download, RefreshCw, Upload } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import type { BusinessSettings, SyncConflictRecord } from '@frency/shared';
+import { AlertTriangle, Cloud, Download, RefreshCw, Upload } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { UpdateStateDto } from '../types/ipc';
 
 export const SettingsPage: React.FC = () => {
-  const { session, settings, syncStatus, refreshSettings, refreshSync, notify } = useApp();
+  const { session, settings, syncStatus, syncRevision, refreshSettings, refreshSync, notify } = useApp();
   const token = session?.token ?? '';
 
   const [form, setForm] = useState<Partial<BusinessSettings>>({});
@@ -13,14 +13,22 @@ export const SettingsPage: React.FC = () => {
   const [cloudEmail, setCloudEmail] = useState('');
   const [cloudPassword, setCloudPassword] = useState('');
   const [updateState, setUpdateState] = useState<UpdateStateDto | null>(null);
+  const [conflicts, setConflicts] = useState<SyncConflictRecord[]>([]);
+
+  const loadConflicts = useCallback(async () => {
+    if (!token) return;
+    const list = await window.frencyApi.sync.listConflicts(token).catch(() => []);
+    setConflicts(list.filter((c) => c.resolutionStatus === 'OPEN'));
+  }, [token]);
 
   useEffect(() => {
     if (settings) setForm(settings);
     void window.frencyApi.getAppInfo().then(setAppInfo);
     if (token) {
       void window.frencyApi.updates.getState(token).then(setUpdateState).catch(() => undefined);
+      void loadConflicts();
     }
-  }, [settings, token]);
+  }, [settings, token, syncRevision, loadConflicts]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -37,6 +45,13 @@ export const SettingsPage: React.FC = () => {
       setForm((prev) => ({ ...prev, logoDataUrl: String(reader.result) }));
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleResolve = async (conflictId: string, choice: 'RESOLVED_LOCAL' | 'RESOLVED_REMOTE') => {
+    const next = await window.frencyApi.sync.resolveConflict(token, conflictId, choice);
+    setConflicts(next.filter((c) => c.resolutionStatus === 'OPEN'));
+    await refreshSync();
+    notify('success', `Conflict resolved (${choice === 'RESOLVED_LOCAL' ? 'Shop PC Kept' : 'Web Admin Applied'}).`);
   };
 
   return (
@@ -119,34 +134,44 @@ export const SettingsPage: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <label className="md:col-span-2 inline-flex items-center gap-2 font-semibold">
             <input type="checkbox" checked={Boolean(form.syncEnabled)} onChange={(e) => setForm({ ...form, syncEnabled: e.target.checked })} />
-            Enable Automatic Cloud Sync to Supabase
+            Enable Automatic Bidirectional Cloud Sync to Supabase
           </label>
           <div>
             <label className="font-semibold text-slate-600">Supabase Project URL</label>
             <input readOnly value={form.supabaseUrl || 'Configured automatically'} className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 mt-1 text-emerald-800" />
           </div>
           <div>
-            <label className="font-semibold text-slate-600">Supabase Anon Key</label>
+            <label className="font-semibold text-slate-600">Supabase Publishable Key</label>
             <input readOnly type="password" value={form.supabaseAnonKey || 'configured'} className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 mt-1 text-emerald-800" />
           </div>
-          <p className="md:col-span-2 text-emerald-700 font-semibold">Cloud project and automatic sync are preconfigured. Sign in once with the Owner account to activate this PC.</p>
+          <p className="md:col-span-2 text-emerald-700 font-semibold">Cloud project and automatic bidirectional sync are preconfigured. Sign in once with the Owner account to activate this PC.</p>
         </div>
 
         <button type="submit" className="rounded-lg bg-[#DB2777] px-5 py-2.5 font-bold text-white">Save All Settings</button>
       </form>
 
-      {/* Cloud Owner Auth & Manual Sync */}
+      {/* Cloud Owner Auth, Manual Sync & Bidirectional Diagnostics */}
       <div className="rounded-xl bg-white border border-slate-200 p-5 space-y-3 text-xs">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-[#172554] flex items-center gap-2">
-            <Cloud className="h-4 w-4 text-[#DB2777]" /> Connect Shop PC to Cloud Owner Account
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-[#172554] flex items-center gap-2">
+              <Cloud className="h-4 w-4 text-[#DB2777]" /> Connect Shop PC to Cloud Owner Account
+            </h2>
+            <p className="text-slate-500 mt-0.5">
+              Realtime: <strong>{syncStatus?.realtimeConnected ? 'Connected' : 'Polling Fallback'}</strong> ·
+              Pending: <strong>{syncStatus?.pendingCount ?? 0}</strong> ·
+              Failed: <strong>{syncStatus?.failedCount ?? 0}</strong> ·
+              Conflicts: <strong>{syncStatus?.conflictCount ?? 0}</strong> ·
+              Last Sync: <strong>{syncStatus?.lastSyncAt ? new Date(syncStatus.lastSyncAt).toLocaleString() : 'Never'}</strong>
+            </p>
+          </div>
           <button
             type="button"
             onClick={async () => {
               await window.frencyApi.sync.syncNow(token);
               await refreshSync();
-              notify('info', 'Cloud sync cycle completed.');
+              await loadConflicts();
+              notify('info', 'Bidirectional cloud sync cycle completed.');
             }}
             className="inline-flex items-center gap-1 rounded-lg bg-[#172554] px-3 py-1.5 font-bold text-white"
           >
@@ -173,6 +198,41 @@ export const SettingsPage: React.FC = () => {
           </button>
         </div>
         {syncStatus?.lastError && <p className="text-[#DC2626] font-semibold">Last Sync Error: {syncStatus.lastError}</p>}
+
+        {conflicts.length > 0 && (
+          <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2">
+            <div className="flex items-center gap-1.5 font-bold text-amber-900">
+              <AlertTriangle className="h-4 w-4 text-[#D97706]" />
+              {conflicts.length} Synchronization Conflict(s) Require Review
+            </div>
+            {conflicts.map((c) => (
+              <div key={c.id} className="rounded-lg bg-white border border-amber-200 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-[#172554]">{c.entityType}: {c.entityLabel}</div>
+                  <div className="text-[11px] text-slate-500">
+                    Local v{c.localVersion} vs Web v{c.remoteVersion} · Detected {new Date(c.detectedAt).toLocaleString()}
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleResolve(c.id, 'RESOLVED_LOCAL')}
+                    className="rounded bg-[#172554] px-2.5 py-1 font-bold text-white"
+                  >
+                    Keep Shop PC
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleResolve(c.id, 'RESOLVED_REMOTE')}
+                    className="rounded bg-[#DB2777] px-2.5 py-1 font-bold text-white"
+                  >
+                    Apply Web Admin
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Software Updates (Admin Controlled) */}

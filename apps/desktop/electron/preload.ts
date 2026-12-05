@@ -142,6 +142,19 @@ contextBridge.exposeInMainWorld('frencyApi', {
     syncNow: (token: string) => invoke('sync:syncNow', token),
     signInCloud: (token: string, email: string, password: string) =>
       invoke('sync:signInCloud', token, email, password),
+    listConflicts: (token: string) => invoke('sync:listConflicts', token),
+    resolveConflict: (token: string, conflictId: string, choice: 'RESOLVED_LOCAL' | 'RESOLVED_REMOTE') =>
+      invoke('sync:resolveConflict', token, conflictId, choice),
+    onStatusChanged: (cb: (status: unknown) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, st: unknown) => cb(st);
+      ipcRenderer.on('sync:statusChanged', listener);
+      return () => ipcRenderer.removeListener('sync:statusChanged', listener);
+    },
+    onDataUpdated: (cb: (entities: string[]) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, entities: string[]) => cb(entities);
+      ipcRenderer.on('sync:dataUpdated', listener);
+      return () => ipcRenderer.removeListener('sync:dataUpdated', listener);
+    },
   },
   updates: {
     getState: (token: string) => invoke('upd:getState', token),

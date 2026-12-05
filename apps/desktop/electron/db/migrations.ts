@@ -566,6 +566,50 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_customer_payments_cust_id ON customer_payments(customer_id);
     `,
   },
+  {
+    version: 4,
+    name: 'v9_bidirectional_sync_conflicts_versions',
+    sql: `
+      ALTER TABLE products ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE products ADD COLUMN last_synced_version INTEGER NOT NULL DEFAULT 0;
+
+      ALTER TABLE categories ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE categories ADD COLUMN last_synced_version INTEGER NOT NULL DEFAULT 0;
+
+      ALTER TABLE customers ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE customers ADD COLUMN last_synced_version INTEGER NOT NULL DEFAULT 0;
+
+      ALTER TABLE suppliers ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE suppliers ADD COLUMN last_synced_version INTEGER NOT NULL DEFAULT 0;
+
+      ALTER TABLE business_settings ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE business_settings ADD COLUMN last_synced_version INTEGER NOT NULL DEFAULT 0;
+
+      ALTER TABLE users ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE users ADD COLUMN last_synced_version INTEGER NOT NULL DEFAULT 0;
+
+      ALTER TABLE sales ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE sync_outbox ADD COLUMN idempotency_key TEXT;
+
+      CREATE TABLE IF NOT EXISTS sync_conflicts (
+        id TEXT PRIMARY KEY,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        entity_label TEXT NOT NULL,
+        local_version INTEGER NOT NULL DEFAULT 1,
+        remote_version INTEGER NOT NULL DEFAULT 1,
+        local_payload_json TEXT NOT NULL,
+        remote_payload_json TEXT NOT NULL,
+        resolution_status TEXT NOT NULL DEFAULT 'OPEN' CHECK(resolution_status IN ('OPEN','RESOLVED_LOCAL','RESOLVED_REMOTE','MERGED')),
+        resolved_by TEXT,
+        detected_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status ON sync_conflicts(resolution_status);
+      CREATE INDEX IF NOT EXISTS idx_sync_outbox_entity ON sync_outbox(entity_type, entity_id, status);
+    `,
+  },
 ];
 
 export function runMigrations(db: LocalDatabase): void {

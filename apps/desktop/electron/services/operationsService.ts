@@ -86,7 +86,7 @@ export class OperationsService {
             silent_print_receipt = ?, print_receipt_logo = ?, business_stamp_data_url = ?, authorized_signature_data_url = ?,
             backup_folder_path = ?, backup_retention_days = ?, auto_backup_enabled = ?, backup_time = ?,
             usb_backup_path = ?, sync_enabled = ?, supabase_url = ?, supabase_anon_key = ?,
-            counter_number = ?, updated_at = ?
+            counter_number = ?, version = COALESCE(version, 1) + 1, updated_at = ?
            WHERE id = 'default'`
         )
         .run(
@@ -135,13 +135,16 @@ export class OperationsService {
           next.updatedAt
         );
 
+      const savedSet = this.db.prepare("SELECT version FROM business_settings WHERE id = 'default'").get();
+      const setVer = Number(savedSet?.version || 1);
       this.db
         .prepare(
           `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
-           VALUES (?, 'SETTINGS', 'default', 'UPSERT', 1, ?, 'PENDING', ?)`
+           VALUES (?, 'SETTINGS', 'default', 'UPSERT', ?, ?, 'PENDING', ?)`
         )
         .run(
           crypto.randomUUID(),
+          setVer,
           JSON.stringify({
             id: 'default',
             business_name: next.businessName,
@@ -152,6 +155,24 @@ export class OperationsService {
             cashier_max_discount_percent: next.cashierMaxDiscountPercent,
             enable_credit_sales: next.enableCreditSales,
             enable_split_payments: next.enableSplitPayments,
+            receipt_footer_message: next.receiptFooterMessage,
+            return_policy_text: next.returnPolicyText,
+            invoice_terms_text: next.invoiceTermsText,
+            default_paper_size: next.defaultPaperSize,
+            auto_print_receipt: next.autoPrintReceipt,
+            silent_print_receipt: next.silentPrintReceipt,
+            print_receipt_logo: next.printReceiptLogo,
+            receipt_copies: next.receiptCopies,
+            tax_enabled: next.taxEnabled,
+            tax_label: next.taxLabel,
+            tax_rate_percent: next.taxRatePercent,
+            tax_reg_number: next.taxRegNumber,
+            invoice_prefix: next.invoicePrefix,
+            receipt_prefix: next.receiptPrefix,
+            logo_data_url: next.logoDataUrl,
+            business_stamp_data_url: next.businessStampDataUrl,
+            authorized_signature_data_url: next.authorizedSignatureDataUrl,
+            version: setVer,
             updated_at: next.updatedAt,
           }),
           next.updatedAt
@@ -200,7 +221,7 @@ export class OperationsService {
       if (existing) {
         this.db
           .prepare(
-            'UPDATE customers SET name = ?, phone = ?, address = ?, email = ?, credit_limit_cents = ?, credit_period_days = ?, notes = ?, is_active = ?, updated_at = ? WHERE id = ?'
+            'UPDATE customers SET name = ?, phone = ?, address = ?, email = ?, credit_limit_cents = ?, credit_period_days = ?, notes = ?, is_active = ?, version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?'
           )
           .run(input.name, input.phone, input.address, input.email, input.creditLimitCents, period, input.notes, input.isActive ? 1 : 0, now, id);
       } else {
@@ -211,23 +232,28 @@ export class OperationsService {
           .run(id, input.name, input.phone, input.address, input.email, input.creditLimitCents, period, input.outstandingBalanceCents ?? 0, input.notes, input.isActive ? 1 : 0, now, now);
       }
       const saved = this.db.prepare('SELECT * FROM customers WHERE id = ?').get(id)!;
+      const custVer = Number(saved.version || 1);
       this.db
         .prepare(
           `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
-           VALUES (?, 'CUSTOMER', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+           VALUES (?, 'CUSTOMER', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
         )
         .run(
           crypto.randomUUID(),
           id,
+          custVer,
           JSON.stringify({
             id,
             name: saved.name,
             phone: saved.phone,
             address: saved.address,
+            email: saved.email || '',
+            notes: saved.notes || '',
             credit_limit_cents: Number(saved.credit_limit_cents),
             credit_period_days: Number(saved.credit_period_days || 30),
             outstanding_balance_cents: Number(saved.outstanding_balance_cents),
             is_active: Number(saved.is_active) === 1,
+            version: custVer,
             updated_at: now,
           }),
           now
@@ -259,8 +285,9 @@ export class OperationsService {
       const appliedCents = Math.min(amountCents, prevBal > 0 ? prevBal : amountCents);
       const newBal = Math.max(0, prevBal - appliedCents);
 
-      this.db.prepare('UPDATE customers SET outstanding_balance_cents = ?, updated_at = ? WHERE id = ?').run(newBal, now, customerId);
+      this.db.prepare('UPDATE customers SET outstanding_balance_cents = ?, version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?').run(newBal, now, customerId);
 
+      const touchedSaleIds: string[] = [];
       let billNumber: string | null = null;
       if (saleId) {
         const sale = this.db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
@@ -272,8 +299,9 @@ export class OperationsService {
           const nextOutstanding = Math.max(0, grand - nextPaid);
           const nextStatus = derivePaymentStatus(grand, nextPaid);
           this.db
-            .prepare('UPDATE sales SET paid_amount_cents = ?, outstanding_cents = ?, payment_status = ? WHERE id = ?')
+            .prepare('UPDATE sales SET paid_amount_cents = ?, outstanding_cents = ?, payment_status = ?, version = COALESCE(version, 1) + 1 WHERE id = ?')
             .run(nextPaid, nextOutstanding, nextStatus, saleId);
+          touchedSaleIds.push(saleId);
         }
       } else {
         // FIFO allocate across oldest unpaid/partially paid sales for this customer
@@ -289,8 +317,9 @@ export class OperationsService {
           const nextOut = out - alloc;
           const nextSt = derivePaymentStatus(Number(s.grand_total_cents), nextPaid);
           this.db
-            .prepare('UPDATE sales SET paid_amount_cents = ?, outstanding_cents = ?, payment_status = ? WHERE id = ?')
+            .prepare('UPDATE sales SET paid_amount_cents = ?, outstanding_cents = ?, payment_status = ?, version = COALESCE(version, 1) + 1 WHERE id = ?')
             .run(nextPaid, nextOut, nextSt, s.id);
+          touchedSaleIds.push(String(s.id));
           remaining -= alloc;
         }
       }
@@ -337,11 +366,12 @@ export class OperationsService {
 
       this.db
         .prepare(
-          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
-           VALUES (?, 'CUSTOMER_PAYMENT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, idempotency_key, payload_json, status, created_at)
+           VALUES (?, 'CUSTOMER_PAYMENT', ?, 'UPSERT', 1, ?, ?, 'PENDING', ?)`
         )
         .run(
           crypto.randomUUID(),
+          id,
           id,
           JSON.stringify({
             id,
@@ -356,32 +386,65 @@ export class OperationsService {
             previous_balance_cents: prevBal,
             new_balance_cents: newBal,
             recorded_by: actor.fullName,
+            notes: notes || null,
+            idempotency_key: id,
             created_at: now,
           }),
           now
         );
 
+      const updatedCust = this.db.prepare('SELECT version FROM customers WHERE id = ?').get(customerId);
+      const custVer = Number(updatedCust?.version || 1);
       this.db
         .prepare(
           `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
-           VALUES (?, 'CUSTOMER', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+           VALUES (?, 'CUSTOMER', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
         )
         .run(
           crypto.randomUUID(),
           customerId,
+          custVer,
           JSON.stringify({
             id: customerId,
             name: cust.name,
             phone: cust.phone,
             address: cust.address,
+            email: cust.email || '',
+            notes: cust.notes || '',
             credit_limit_cents: Number(cust.credit_limit_cents),
             credit_period_days: Number(cust.credit_period_days || 30),
             outstanding_balance_cents: newBal,
             is_active: Number(cust.is_active) === 1,
+            version: custVer,
             updated_at: now,
           }),
           now
         );
+
+      for (const sid of touchedSaleIds) {
+        const sRow = this.db.prepare('SELECT paid_amount_cents, outstanding_cents, payment_status, version FROM sales WHERE id = ?').get(sid);
+        if (sRow) {
+          this.db
+            .prepare(
+              `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+               VALUES (?, 'SALE_PAYMENT_UPDATE', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
+            )
+            .run(
+              crypto.randomUUID(),
+              sid,
+              Number(sRow.version || 1),
+              JSON.stringify({
+                id: sid,
+                paid_amount_cents: Number(sRow.paid_amount_cents),
+                outstanding_cents: Number(sRow.outstanding_cents),
+                payment_status: String(sRow.payment_status),
+                version: Number(sRow.version || 1),
+                updated_at: now,
+              }),
+              now
+            );
+        }
+      }
 
       this.db
         .prepare(
@@ -489,17 +552,44 @@ export class OperationsService {
     const now = new Date().toISOString();
     const id = input.id || crypto.randomUUID();
     const existing = this.db.prepare('SELECT id FROM suppliers WHERE id = ?').get(id);
-    if (existing) {
-      this.db
-        .prepare('UPDATE suppliers SET name = ?, phone = ?, address = ?, email = ?, notes = ?, is_active = ?, updated_at = ? WHERE id = ?')
-        .run(input.name, input.phone, input.address, input.email, input.notes, input.isActive ? 1 : 0, now, id);
-    } else {
+    this.db.transaction(() => {
+      if (existing) {
+        this.db
+          .prepare('UPDATE suppliers SET name = ?, phone = ?, address = ?, email = ?, notes = ?, is_active = ?, version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?')
+          .run(input.name, input.phone, input.address, input.email, input.notes, input.isActive ? 1 : 0, now, id);
+      } else {
+        this.db
+          .prepare(
+            'INSERT INTO suppliers (id, name, phone, address, email, outstanding_balance_cents, notes, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          )
+          .run(id, input.name, input.phone, input.address, input.email, input.outstandingBalanceCents ?? 0, input.notes, input.isActive ? 1 : 0, now, now);
+      }
+      const saved = this.db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id)!;
+      const ver = Number(saved.version || 1);
       this.db
         .prepare(
-          'INSERT INTO suppliers (id, name, phone, address, email, outstanding_balance_cents, notes, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'SUPPLIER', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
         )
-        .run(id, input.name, input.phone, input.address, input.email, input.outstandingBalanceCents ?? 0, input.notes, input.isActive ? 1 : 0, now, now);
-    }
+        .run(
+          crypto.randomUUID(),
+          id,
+          ver,
+          JSON.stringify({
+            id,
+            name: saved.name,
+            phone: saved.phone || '',
+            address: saved.address || '',
+            email: saved.email || '',
+            outstanding_balance_cents: Number(saved.outstanding_balance_cents || 0),
+            notes: saved.notes || '',
+            is_active: Number(saved.is_active) === 1,
+            version: ver,
+            updated_at: now,
+          }),
+          now
+        );
+    });
     return this.listSuppliers().find((s) => s.id === id)!;
   }
 

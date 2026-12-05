@@ -25,7 +25,7 @@
 - **Cash Drawers**: Connect RJ11 to the thermal printer or configure ESC/POS TCP kick in Hardware Settings.
 
 ## 3. Cloud Sync & Remote Online Admin Dashboard Deployment
-1. Create a Supabase project and execute the SQL migrations in `supabase/migrations/` (`001_initial_schema.sql`, `002_web_pos_checkout.sql`, `003_v6_categories_credit.sql`, `004_v8_updates_monitoring.sql`) in the SQL Editor.
+1. Create a Supabase project and execute the SQL migrations in `supabase/migrations/` (`001_initial_schema.sql`, `002_web_pos_checkout.sql`, `003_v6_categories_credit.sql`, `004_v8_updates_monitoring.sql`, `005_v9_full_erp_bidirectional.sql`) in the SQL Editor.
 2. Add your owner email to `private.owner_allowlist` and create your Owner user in Supabase Auth.
 3. In the Desktop app (**Business & Sync Settings**), enter your Supabase URL, Publishable/Anon Key, enable Cloud Sync, and authenticate with `Admin` (or owner email) + password.
 4. Deploy `apps/web-admin` to Vercel (set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`), then enroll 2FA under the **SECURITY** tab.

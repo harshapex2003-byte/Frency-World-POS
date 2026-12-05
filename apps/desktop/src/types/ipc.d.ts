@@ -8,6 +8,7 @@ import type {
   SaleRecord,
   ServiceItem,
   Supplier,
+  SyncConflictRecord,
   UserSummary,
 } from '@frency/shared';
 
@@ -22,8 +23,10 @@ export interface SyncStatusDto {
   configured: boolean;
   isOnline: boolean;
   isSyncing: boolean;
+  realtimeConnected: boolean;
   pendingCount: number;
   failedCount: number;
+  conflictCount: number;
   lastSyncAt: string | null;
   lastError: string | null;
   cloudAuthenticated: boolean;
@@ -183,6 +186,14 @@ export interface FrencyElectronApi {
     status(token: string): Promise<SyncStatusDto>;
     syncNow(token: string): Promise<SyncStatusDto>;
     signInCloud(token: string, email: string, password: string): Promise<{ ok: boolean; error?: string }>;
+    listConflicts(token: string): Promise<SyncConflictRecord[]>;
+    resolveConflict(
+      token: string,
+      conflictId: string,
+      choice: 'RESOLVED_LOCAL' | 'RESOLVED_REMOTE'
+    ): Promise<SyncConflictRecord[]>;
+    onStatusChanged(cb: (status: SyncStatusDto) => void): () => void;
+    onDataUpdated(cb: (entities: string[]) => void): () => void;
   };
   updates: {
     getState(token: string): Promise<UpdateStateDto>;

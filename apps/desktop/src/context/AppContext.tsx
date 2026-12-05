@@ -37,6 +37,7 @@ interface AppContextValue {
   setIsLocked: (v: boolean) => void;
   isOnline: boolean;
   syncStatus: SyncStatusDto | null;
+  syncRevision: number;
   toasts: ToastMessage[];
   notify: (type: ToastMessage['type'], text: string) => void;
   setAuthenticatedSession: (s: AuthSessionDto) => void;
@@ -58,6 +59,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isLocked, setIsLocked] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
+  const [syncRevision, setSyncRevision] = useState(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const notify = useCallback((type: ToastMessage['type'], text: string) => {
@@ -113,11 +115,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!session?.token) return;
     void refreshSync();
+    const unsubStatus = window.frencyApi.sync.onStatusChanged((st) => setSyncStatus(st));
+    const unsubData = window.frencyApi.sync.onDataUpdated((entities) => {
+      setSyncRevision((r) => r + 1);
+      if (entities.includes('SETTINGS')) {
+        void refreshSettings();
+      }
+      void refreshSync();
+    });
     const t = setInterval(() => {
       void refreshSync();
-    }, 20000);
-    return () => clearInterval(t);
-  }, [session?.token, refreshSync]);
+    }, 15000);
+    return () => {
+      unsubStatus();
+      unsubData();
+      clearInterval(t);
+    };
+  }, [session?.token, refreshSync, refreshSettings]);
 
   const setAuthenticatedSession = useCallback((s: AuthSessionDto) => {
     setNeedsSetup(false);
@@ -160,6 +174,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsLocked,
         isOnline,
         syncStatus,
+        syncRevision,
         toasts,
         notify,
         setAuthenticatedSession,

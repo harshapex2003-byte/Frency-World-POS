@@ -43,7 +43,7 @@ interface DraftState {
 }
 
 export const PosPage: React.FC = () => {
-  const { session, settings, language, notify, refreshSync } = useApp();
+  const { session, settings, language, syncRevision, notify, refreshSync } = useApp();
   const barcodeInputRef = useRef<HTMLInputElement>(null);
 
   const [products, setProducts] = useState<Product[]>([]);
@@ -125,6 +125,22 @@ export const PosPage: React.FC = () => {
   useEffect(() => {
     void loadCatalogAndDraft();
   }, [loadCatalogAndDraft]);
+
+  // Refresh catalog prices, categories, stock & credit limits live on inbound bidirectional sync without touching active bill lines
+  useEffect(() => {
+    if (!token || syncRevision === 0) return;
+    void Promise.all([
+      window.frencyApi.inventory.listProducts(token),
+      window.frencyApi.inventory.listServices(token),
+      window.frencyApi.inventory.listCategories(token, false),
+      window.frencyApi.ops.listCustomers(token),
+    ]).then(([prods, srvs, cats, custs]) => {
+      setProducts(prods);
+      setServices(srvs);
+      setCategories(cats.filter((c) => c.isActive && !c.isArchived));
+      setCustomers(custs);
+    }).catch(() => undefined);
+  }, [token, syncRevision]);
 
   // Guard software auto-update restarts while active billing/payment is underway
   useEffect(() => {

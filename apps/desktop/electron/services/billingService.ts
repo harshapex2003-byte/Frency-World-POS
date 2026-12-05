@@ -450,6 +450,7 @@ export class BillingService {
             const prev = Number(prod.stock_qty);
             const next = prev + qty;
             this.db.prepare('UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?').run(next, now, orig.productId);
+            const movId = crypto.randomUUID();
             this.db
               .prepare(
                 `INSERT INTO stock_movements (
@@ -458,7 +459,7 @@ export class BillingService {
                 ) VALUES (?, ?, 'RETURN', ?, ?, ?, ?, ?, ?, 'APPROVED', ?, ?, ?)`
               )
               .run(
-                crypto.randomUUID(),
+                movId,
                 orig.productId,
                 qty,
                 prev,
@@ -470,12 +471,78 @@ export class BillingService {
                 input.approvedByUserId || actor.id,
                 now
               );
+            this.db
+              .prepare(
+                `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, idempotency_key, payload_json, status, created_at)
+                 VALUES (?, 'STOCK_MOVEMENT', ?, 'UPSERT', 1, ?, ?, 'PENDING', ?)`
+              )
+              .run(
+                crypto.randomUUID(),
+                movId,
+                movId,
+                JSON.stringify({
+                  id: movId,
+                  productId: orig.productId,
+                  movementType: 'RETURN',
+                  qtyChange: qty,
+                  previousQty: prev,
+                  newQty: next,
+                  unitCostCents: Number(prod.purchase_price_cents),
+                  referenceId: returnId,
+                  reason: input.reason,
+                  performedBy: actor.fullName,
+                  createdAt: now,
+                }),
+                now
+              );
           }
         }
       }
 
       const newStatus = totalRefundCents >= sale.grandTotalCents ? 'RETURNED' : 'PARTIALLY_RETURNED';
-      this.db.prepare('UPDATE sales SET status = ? WHERE id = ?').run(newStatus, input.saleId);
+      this.db.prepare('UPDATE sales SET status = ?, version = COALESCE(version, 1) + 1 WHERE id = ?').run(newStatus, input.saleId);
+
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, idempotency_key, payload_json, status, created_at)
+           VALUES (?, 'RETURN', ?, 'UPSERT', 1, ?, ?, 'PENDING', ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          returnId,
+          returnId,
+          JSON.stringify({
+            id: returnId,
+            return_number: returnNumber,
+            sale_id: input.saleId,
+            refund_amount_cents: totalRefundCents,
+            refund_method: input.refundMethod,
+            reason: input.reason,
+            status: 'APPROVED',
+            items_json: preparedItems.map((x) => ({
+              sale_item_id: x.orig.id,
+              product_id: x.orig.productId,
+              name: x.orig.name,
+              qty: x.qty,
+              refund_cents: x.lineRefund,
+              restore_stock: x.restoreStock,
+            })),
+            requested_by: actor.fullName,
+            approved_by: actor.fullName,
+            idempotency_key: returnId,
+            created_at: now,
+          }),
+          now
+        );
+
+      const updatedSale = this.getSaleById(input.saleId);
+      const devRow = this.db.prepare("SELECT device_id FROM business_settings WHERE id = 'default'").get();
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'SALE', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+        )
+        .run(crypto.randomUUID(), input.saleId, JSON.stringify({ ...updatedSale, deviceId: String(devRow?.device_id || 'local') }), now);
 
       this.db
         .prepare(
@@ -701,6 +768,7 @@ export class BillingService {
     const prev = Number(prod.stock_qty);
     const next = Math.max(0, prev - qty);
     this.db.prepare('UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?').run(next, now, productId);
+    const movId = crypto.randomUUID();
     this.db
       .prepare(
         `INSERT INTO stock_movements (
@@ -709,7 +777,7 @@ export class BillingService {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', ?, ?)`
       )
       .run(
-        crypto.randomUUID(),
+        movId,
         productId,
         movementType,
         -qty,
@@ -724,24 +792,25 @@ export class BillingService {
 
     this.db
       .prepare(
-        `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
-         VALUES (?, 'PRODUCT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+        `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, idempotency_key, payload_json, status, created_at)
+         VALUES (?, 'STOCK_MOVEMENT', ?, 'UPSERT', 1, ?, ?, 'PENDING', ?)`
       )
       .run(
         crypto.randomUUID(),
-        productId,
+        movId,
+        movId,
         JSON.stringify({
-          id: String(prod.id),
-          name: String(prod.name),
-          nameSi: String(prod.name_si || ''),
-          sku: String(prod.sku),
-          barcode: String(prod.barcode || ''),
-          purchasePriceCents: Number(prod.purchase_price_cents),
-          retailPriceCents: Number(prod.retail_price_cents),
-          stockQty: next,
-          minStockLevel: Number(prod.min_stock_level),
-          isActive: Number(prod.is_active) === 1,
-          updatedAt: now,
+          id: movId,
+          productId,
+          movementType,
+          qtyChange: -qty,
+          previousQty: prev,
+          newQty: next,
+          unitCostCents: Number(prod.purchase_price_cents),
+          referenceId: refId,
+          reason,
+          performedBy: userId,
+          createdAt: now,
         }),
         now
       );

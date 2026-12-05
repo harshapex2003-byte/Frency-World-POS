@@ -117,7 +117,8 @@ export class InventoryService {
               name = ?, name_si = ?, sku = ?, barcode = ?, category_id = ?, brand_id = ?, supplier_id = ?,
               purchase_price_cents = ?, retail_price_cents = ?, wholesale_price_cents = ?,
               stock_qty = ?, min_stock_level = ?, unit_of_measure = ?, size = ?, colour = ?,
-              variant_group = ?, image_data_url = ?, is_frequently_sold = ?, is_active = ?, updated_at = ?
+              variant_group = ?, image_data_url = ?, is_frequently_sold = ?, is_active = ?,
+              version = COALESCE(version, 1) + 1, updated_at = ?
              WHERE id = ?`
           )
           .run(
@@ -191,13 +192,15 @@ export class InventoryService {
       }
 
       const saved = this.listProducts({ includeInactive: true }).find((p) => p.id === id);
+      const verRow = this.db.prepare('SELECT version FROM products WHERE id = ?').get(id);
+      const ver = Number(verRow?.version || 1);
       if (saved) {
         this.db
           .prepare(
             `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
-             VALUES (?, 'PRODUCT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+             VALUES (?, 'PRODUCT', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
           )
-          .run(crypto.randomUUID(), id, JSON.stringify(saved), now);
+          .run(crypto.randomUUID(), id, ver, JSON.stringify({ ...saved, version: ver, isNew: !existing }), now);
       }
     });
 
@@ -226,9 +229,10 @@ export class InventoryService {
       const unitCost = input.unitCostCents ?? Number(prod.purchase_price_cents);
 
       this.db
-        .prepare('UPDATE products SET stock_qty = ?, purchase_price_cents = ?, updated_at = ? WHERE id = ?')
+        .prepare('UPDATE products SET stock_qty = ?, purchase_price_cents = ?, version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?')
         .run(next, input.movementType === 'PURCHASE' && input.unitCostCents ? input.unitCostCents : Number(prod.purchase_price_cents), now, input.productId);
 
+      const movId = crypto.randomUUID();
       this.db
         .prepare(
           `INSERT INTO stock_movements (
@@ -236,9 +240,36 @@ export class InventoryService {
             reason, approval_status, performed_by, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', ?, ?)`
         )
-        .run(crypto.randomUUID(), input.productId, input.movementType, delta, prev, next, unitCost, input.reason, actor.id, now);
+        .run(movId, input.productId, input.movementType, delta, prev, next, unitCost, input.reason, actor.id, now);
 
-      this.queueProductSync(input.productId, now);
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, idempotency_key, payload_json, status, created_at)
+           VALUES (?, 'STOCK_MOVEMENT', ?, 'UPSERT', 1, ?, ?, 'PENDING', ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          movId,
+          movId,
+          JSON.stringify({
+            id: movId,
+            productId: input.productId,
+            movementType: input.movementType,
+            qtyChange: delta,
+            previousQty: prev,
+            newQty: next,
+            unitCostCents: unitCost,
+            referenceId: null,
+            reason: input.reason,
+            performedBy: actor.fullName,
+            createdAt: now,
+          }),
+          now
+        );
+
+      if (input.movementType === 'PURCHASE' && input.unitCostCents) {
+        this.queueProductSync(input.productId, now);
+      }
     });
   }
 
@@ -294,8 +325,34 @@ export class InventoryService {
 
       if (input.supplierId && outstanding > 0) {
         this.db
-          .prepare('UPDATE suppliers SET outstanding_balance_cents = outstanding_balance_cents + ?, updated_at = ? WHERE id = ?')
+          .prepare('UPDATE suppliers SET outstanding_balance_cents = outstanding_balance_cents + ?, version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?')
           .run(outstanding, now, input.supplierId);
+        const sup = this.db.prepare('SELECT * FROM suppliers WHERE id = ?').get(input.supplierId);
+        if (sup) {
+          this.db
+            .prepare(
+              `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+               VALUES (?, 'SUPPLIER', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
+            )
+            .run(
+              crypto.randomUUID(),
+              input.supplierId,
+              Number(sup.version || 1),
+              JSON.stringify({
+                id: sup.id,
+                name: sup.name,
+                phone: sup.phone || '',
+                address: sup.address || '',
+                email: sup.email || '',
+                outstanding_balance_cents: Number(sup.outstanding_balance_cents || 0),
+                notes: sup.notes || '',
+                is_active: Number(sup.is_active) === 1,
+                version: Number(sup.version || 1),
+                updated_at: now,
+              }),
+              now
+            );
+        }
       }
     });
 
@@ -395,6 +452,8 @@ export class InventoryService {
           const prev = Number(prod.stock_qty);
           const next = Number(item.counted_qty);
           this.db.prepare('UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?').run(next, now, item.product_id);
+          const movId = crypto.randomUUID();
+          const qtyChange = next - prev;
           this.db
             .prepare(
               `INSERT INTO stock_movements (
@@ -403,9 +462,9 @@ export class InventoryService {
               ) VALUES (?, ?, 'STOCK_COUNT', ?, ?, ?, ?, ?, ?, 'APPROVED', ?, ?, ?)`
             )
             .run(
-              crypto.randomUUID(),
+              movId,
               item.product_id,
-              next - prev,
+              qtyChange,
               prev,
               next,
               Number(prod.purchase_price_cents),
@@ -415,13 +474,65 @@ export class InventoryService {
               actor.id,
               now
             );
-          this.queueProductSync(String(item.product_id), now);
+          this.db
+            .prepare(
+              `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, idempotency_key, payload_json, status, created_at)
+               VALUES (?, 'STOCK_MOVEMENT', ?, 'UPSERT', 1, ?, ?, 'PENDING', ?)`
+            )
+            .run(
+              crypto.randomUUID(),
+              movId,
+              movId,
+              JSON.stringify({
+                id: movId,
+                productId: item.product_id,
+                movementType: 'STOCK_COUNT',
+                qtyChange,
+                previousQty: prev,
+                newQty: next,
+                unitCostCents: Number(prod.purchase_price_cents),
+                referenceId: sessionId,
+                reason: String(item.reason || `Physical Count ${session.session_number}`),
+                performedBy: actor.fullName,
+                createdAt: now,
+              }),
+              now
+            );
         }
       }
 
       this.db
         .prepare("UPDATE stock_count_sessions SET status = 'APPROVED', approved_by = ?, approved_at = ? WHERE id = ?")
         .run(actor.id, now, sessionId);
+
+      const savedSession = this.db.prepare('SELECT * FROM stock_count_sessions WHERE id = ?').get(sessionId);
+      const savedItems = this.db.prepare('SELECT * FROM stock_count_items WHERE session_id = ?').all(sessionId);
+      if (savedSession) {
+        this.db
+          .prepare(
+            `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+             VALUES (?, 'STOCK_COUNT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+          )
+          .run(
+            crypto.randomUUID(),
+            sessionId,
+            JSON.stringify({
+              id: savedSession.id,
+              session_number: savedSession.session_number,
+              scope: savedSession.scope,
+              category_id: savedSession.category_id,
+              status: savedSession.status,
+              notes: savedSession.notes || '',
+              items_json: savedItems,
+              created_by: savedSession.created_by,
+              approved_by: actor.fullName,
+              created_at: savedSession.created_at,
+              approved_at: savedSession.approved_at,
+              updated_at: now,
+            }),
+            now
+          );
+      }
     });
   }
 
@@ -560,7 +671,7 @@ export class InventoryService {
       if (existing) {
         this.db
           .prepare(
-            `UPDATE categories SET name = ?, name_si = ?, parent_id = ?, icon = ?, color = ?, display_order = ?, is_active = ?, is_archived = ?, updated_at = ?
+            `UPDATE categories SET name = ?, name_si = ?, parent_id = ?, icon = ?, color = ?, display_order = ?, is_active = ?, is_archived = ?, version = COALESCE(version, 1) + 1, updated_at = ?
              WHERE id = ?`
           )
           .run(
@@ -596,14 +707,17 @@ export class InventoryService {
           );
       }
 
+      const catRow = this.db.prepare('SELECT version FROM categories WHERE id = ?').get(id);
+      const catVersion = Number(catRow?.version || 1);
       this.db
         .prepare(
           `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
-           VALUES (?, 'CATEGORY', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+           VALUES (?, 'CATEGORY', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
         )
         .run(
           crypto.randomUUID(),
           id,
+          catVersion,
           JSON.stringify({
             id,
             name: cleanName,
@@ -614,6 +728,7 @@ export class InventoryService {
             display_order: input.displayOrder ?? 0,
             is_active: input.isActive !== false,
             is_archived: Boolean(input.isArchived),
+            version: catVersion,
             updated_at: now,
           }),
           now
@@ -624,17 +739,53 @@ export class InventoryService {
 
   reassignCategoryProducts(fromCategoryId: string, toCategoryId: string | null): number {
     const now = new Date().toISOString();
-    const res = this.db
-      .prepare('UPDATE products SET category_id = ?, updated_at = ? WHERE category_id = ?')
-      .run(toCategoryId, now, fromCategoryId);
-    return res.changes;
+    const affected = this.db.prepare('SELECT id FROM products WHERE category_id = ?').all(fromCategoryId);
+    this.db.transaction(() => {
+      this.db
+        .prepare('UPDATE products SET category_id = ?, version = COALESCE(version, 1) + 1, updated_at = ? WHERE category_id = ?')
+        .run(toCategoryId, now, fromCategoryId);
+      for (const r of affected) {
+        this.queueProductSync(String(r.id), now);
+      }
+    });
+    return affected.length;
   }
 
   archiveCategory(id: string, archive: boolean): void {
     const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE categories SET is_archived = ?, is_active = ?, updated_at = ? WHERE id = ?')
-      .run(archive ? 1 : 0, archive ? 0 : 1, now, id);
+    this.db.transaction(() => {
+      this.db
+        .prepare('UPDATE categories SET is_archived = ?, is_active = ?, version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?')
+        .run(archive ? 1 : 0, archive ? 0 : 1, now, id);
+      const c = this.db.prepare('SELECT * FROM categories WHERE id = ?').get(id);
+      if (c) {
+        const catVersion = Number(c.version || 1);
+        this.db
+          .prepare(
+            `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+             VALUES (?, 'CATEGORY', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
+          )
+          .run(
+            crypto.randomUUID(),
+            id,
+            catVersion,
+            JSON.stringify({
+              id: c.id,
+              name: c.name,
+              name_si: c.name_si || '',
+              parent_id: c.parent_id || null,
+              icon: c.icon || 'Tag',
+              color: c.color || '#172554',
+              display_order: Number(c.display_order || 0),
+              is_active: Number(c.is_active) === 1,
+              is_archived: Number(c.is_archived) === 1,
+              version: catVersion,
+              updated_at: now,
+            }),
+            now
+          );
+      }
+    });
   }
 
   listBrands(): Array<{ id: string; name: string }> {
@@ -665,12 +816,14 @@ export class InventoryService {
   private queueProductSync(productId: string, now: string): void {
     const saved = this.listProducts({ includeInactive: true }).find((p) => p.id === productId);
     if (!saved) return;
+    const verRow = this.db.prepare('SELECT version FROM products WHERE id = ?').get(productId);
+    const ver = Number(verRow?.version || 1);
     this.db
       .prepare(
         `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
-         VALUES (?, 'PRODUCT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+         VALUES (?, 'PRODUCT', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
       )
-      .run(crypto.randomUUID(), productId, JSON.stringify(saved), now);
+      .run(crypto.randomUUID(), productId, ver, JSON.stringify({ ...saved, version: ver }), now);
   }
 
   private mapProduct(r: Record<string, unknown>): Product {

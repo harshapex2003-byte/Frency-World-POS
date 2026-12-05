@@ -234,7 +234,7 @@ export class AuthService {
         const pinHash = input.pin ? hashSecret(input.pin) : (existing.pin_hash ? String(existing.pin_hash) : null);
         this.db
           .prepare(
-            `UPDATE users SET username = ?, full_name = ?, role = ?, password_hash = ?, pin_hash = ?, permissions_json = ?, is_active = ?, updated_at = ?
+            `UPDATE users SET username = ?, full_name = ?, role = ?, password_hash = ?, pin_hash = ?, permissions_json = ?, is_active = ?, version = COALESCE(version, 1) + 1, updated_at = ?
              WHERE id = ?`
           )
           .run(
@@ -268,14 +268,17 @@ export class AuthService {
           );
       }
 
+      const uRow = this.db.prepare('SELECT version FROM users WHERE id = ?').get(id);
+      const uVer = Number(uRow?.version || 1);
       this.db
         .prepare(
           `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
-           VALUES (?, 'STAFF_ACCOUNT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+           VALUES (?, 'STAFF_ACCOUNT', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
         )
         .run(
           crypto.randomUUID(),
           id,
+          uVer,
           JSON.stringify({
             id,
             username: input.username.toLowerCase(),
@@ -283,6 +286,7 @@ export class AuthService {
             role: input.role,
             permissions_json: input.permissions,
             is_active: input.isActive,
+            version: uVer,
             updated_at: now,
           }),
           now

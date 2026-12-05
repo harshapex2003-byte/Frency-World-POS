@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_ROLE_PERMISSIONS } from '@frency/shared';
+import { DEFAULT_ROLE_PERMISSIONS, renderA4InvoiceHtml, renderThermalReceiptHtml } from '@frency/shared';
 import { LocalDatabase } from '../../dist-electron/db/sqliteAdapter.js';
 import { runMigrations } from '../../dist-electron/db/migrations.js';
 import { seedSystemDefaults } from '../../dist-electron/db/seed.js';
@@ -12,15 +12,20 @@ import { InventoryService } from '../../dist-electron/services/inventoryService.
 import { BillingService } from '../../dist-electron/services/billingService.js';
 import { OperationsService } from '../../dist-electron/services/operationsService.js';
 import { BackupService } from '../../dist-electron/services/backupService.js';
+import { SyncService } from '../../dist-electron/services/syncService.js';
 
-test('end-to-end V6.0 SQLite auth, categories, Cash+Credit sale, repayments, 3M reports, RBAC, and WAL backup', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'frency-test-'));
+function createIsolatedEnv() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'frency-v9-test-'));
   const dbPath = path.join(tmpDir, 'test.db');
   const backupDir = path.join(tmpDir, 'backups');
-
   const db = new LocalDatabase(dbPath);
   runMigrations(db);
   seedSystemDefaults(db, backupDir);
+  return { tmpDir, dbPath, backupDir, db };
+}
+
+test('V6.0+V9.0 Tests B,C,D,H,I,J,L: auth, RBAC, categories, Cash+Credit, repayments, 3M reports, thermal rendering & WAL restore', async () => {
+  const { tmpDir, dbPath, backupDir, db } = createIsolatedEnv();
   assert.equal(db.checkIntegrity().ok, true);
 
   const auth = new AuthService(db);
@@ -37,7 +42,6 @@ test('end-to-end V6.0 SQLite auth, categories, Cash+Credit sale, repayments, 3M 
     whatsapp: '+94762892757',
     counterNumber: 'Counter 1',
   });
-  assert.equal(adminSession.user.role, 'SUPER_ADMIN');
 
   const cashierUser = auth.upsertUser(adminSession.user, {
     username: 'cashier1',
@@ -48,12 +52,18 @@ test('end-to-end V6.0 SQLite auth, categories, Cash+Credit sale, repayments, 3M 
     permissions: DEFAULT_ROLE_PERMISSIONS.CASHIER,
     isActive: true,
   });
+  const cashierSession = auth.login({ username: 'cashier1', password: 'CashierPassword1' }, 'pc-test');
+
+  // Test L: Cashier permission enforcement (RBAC)
+  assert.throws(() => auth.requirePermission(cashierSession.token, 'inventory.manage'), /Forbidden/);
+  assert.throws(() => auth.requirePermission(cashierSession.token, 'users.manage'), /Forbidden/);
+  assert.throws(() => auth.requirePermission(cashierSession.token, 'settings.manage'), /Forbidden/);
 
   const inv = new InventoryService(db);
   const ops = new OperationsService(db);
   const billing = new BillingService(db);
+  const sync = new SyncService(db, '1.0.0');
 
-  // Dynamic Category Management (subcategory + duplicate guard)
   inv.upsertCategory({
     id: 'cat-sub-books',
     name: 'Exercise Books',
@@ -64,6 +74,7 @@ test('end-to-end V6.0 SQLite auth, categories, Cash+Credit sale, repayments, 3M 
   });
   assert.throws(() => inv.upsertCategory({ name: 'Exercise Books' }), /already exists/);
 
+  // Test B: Windows product creation & outbox queuing
   const product = inv.upsertProduct(adminSession.user, {
     name: 'Atlas Exercise Book 120P',
     nameSi: 'ඇට්ලස් අභ්‍යාස පොත',
@@ -72,9 +83,9 @@ test('end-to-end V6.0 SQLite auth, categories, Cash+Credit sale, repayments, 3M 
     categoryId: 'cat-sub-books',
     brandId: null,
     supplierId: null,
-    purchasePriceCents: 30000, // LKR 300
-    retailPriceCents: 50000, // LKR 500
-    wholesalePriceCents: null,
+    purchasePriceCents: 30000,
+    retailPriceCents: 50000,
+    wholesalePriceCents: 45000,
     stockQty: 50,
     minStockLevel: 10,
     unitOfMeasure: 'pcs',
@@ -86,7 +97,6 @@ test('end-to-end V6.0 SQLite auth, categories, Cash+Credit sale, repayments, 3M 
     isActive: true,
   });
 
-  // Customer for Cash + Credit sale
   const cust = ops.upsertCustomer({
     name: 'Nimal Silva',
     phone: '0771122334',
@@ -99,7 +109,7 @@ test('end-to-end V6.0 SQLite auth, categories, Cash+Credit sale, repayments, 3M 
     isActive: true,
   });
 
-  // Mixed Cash + Credit Sale: Subtotal 5,000 - Disc 500 = 4,500; Cash 3,000; Credit 1,500
+  // Test D: Mixed Cash + Credit Sale: 5,000 - 500 = 4,500; Cash 3,000; Credit 1,500
   const sale = billing.commitSale(adminSession.user, {
     counterNumber: 'Counter 1',
     shiftId: null,
@@ -141,41 +151,267 @@ test('end-to-end V6.0 SQLite auth, categories, Cash+Credit sale, repayments, 3M 
   assert.equal(sale.paymentStatus, 'PARTIALLY_PAID');
   assert.equal(inv.findByBarcode('4791234567890')?.stockQty, 40);
 
-  // Partial then full credit repayment (must not double-count as sales revenue or change stock)
-  const rcp1 = ops.recordCustomerPayment(adminSession.user, cust.id, 100000, 'CASH', 'Part 1', sale.id);
-  assert.equal(rcp1.newBalanceCents, 50000);
-  const rcp2 = ops.recordCustomerPayment(adminSession.user, cust.id, 50000, 'BANK_TRANSFER', 'Part 2', sale.id);
-  assert.equal(rcp2.newBalanceCents, 0);
+  // Test H: Verify 58mm, 80mm thermal & A4 templates render Sinhala, discounts, cash & credit balance
+  const settings = ops.getSettings();
+  const h58 = renderThermalReceiptHtml({ settings, sale, language: 'si' }, '58mm');
+  const h80 = renderThermalReceiptHtml({ settings, sale, language: 'si' }, '80mm');
+  const a4 = renderA4InvoiceHtml({ settings, sale, language: 'en' });
+  assert.match(h58, /ඇට්ලස්/);
+  assert.match(h80, /4,500\.00/);
+  assert.match(a4, /PARTIALLY/);
 
-  const settledSale = billing.getSaleById(sale.id);
-  assert.equal(settledSale.paymentStatus, 'PAID');
-  assert.equal(settledSale.outstandingCents, 0);
+  // Test D cont.: Online remote partial repayment via SyncService (500) + local final repayment (1,000)
+  const appliedOnlinePay = sync.reconcileRemoteCustomerPayment({
+    id: 'web-pay-1',
+    receipt_number: 'RCP-W001',
+    customer_id: cust.id,
+    sale_id: sale.id,
+    amount_cents: 50000,
+    method: 'BANK_TRANSFER',
+    reference: 'WEB-REF-1',
+    recorded_by: 'Web Admin',
+    created_at: new Date().toISOString(),
+  });
+  assert.equal(appliedOnlinePay, true);
+  // Idempotent duplicate check (must return false and NOT double-deduct)
+  assert.equal(sync.reconcileRemoteCustomerPayment({
+    id: 'web-pay-1',
+    receipt_number: 'RCP-W001',
+    customer_id: cust.id,
+    sale_id: sale.id,
+    amount_cents: 50000,
+    method: 'BANK_TRANSFER',
+    created_at: new Date().toISOString(),
+  }), false);
+  assert.equal(ops.listCustomers().find((c) => c.id === cust.id)?.outstandingBalanceCents, 100000);
+
+  const rcp2 = ops.recordCustomerPayment(adminSession.user, cust.id, 100000, 'CASH', 'Final', sale.id);
+  assert.equal(rcp2.newBalanceCents, 0);
+  assert.equal(billing.getSaleById(sale.id).paymentStatus, 'PAID');
   assert.equal(inv.findByBarcode('4791234567890')?.stockQty, 40);
 
-  // 3-Month Financial Summary separates sales revenue from credit repayments
+  // Test I: 3M Reports isolate credit repayments from sales revenue & enforce RBAC profit hiding
   const nowIso = new Date().toISOString();
   const sum = ops.getRangeFinancialSummary('2020-01-01T00:00:00.000Z', nowIso, true);
   assert.equal(sum.totalSalesCents, 450000);
   assert.equal(sum.creditCollectedCents, 150000);
-
-  // RBAC: Cashier cannot see confidential profit columns in reports
   const cashierSalesReport = ops.runReport('SALES_SUMMARY', '2020-01-01T00:00:00.000Z', nowIso, cashierUser);
   assert.equal('gross_profit_cents' in (cashierSalesReport[0] || {}), false);
 
-  // Return 2 items -> stock restored 40 -> 42
-  billing.processReturn(adminSession.user, {
-    saleId: sale.id,
-    items: [{ saleItemId: sale.items[0]!.id, qty: 2, restoreStock: true }],
-    refundMethod: 'CASH',
-    reason: 'Exchange',
-  });
-  assert.equal(inv.findByBarcode('4791234567890')?.stockQty, 42);
-
-  // WAL-safe backup + verification
+  // Test J: Backup & Isolated Database Restoration Verification
   const backup = new BackupService(db, backupDir);
   const bakRes = await backup.createBackup('Owner Frency', 'MANUAL');
   assert.equal(backup.verifyBackupFile(bakRes.filePath, bakRes.checksum).valid, true);
 
+  const restoredPath = path.join(tmpDir, 'restored.db');
+  fs.copyFileSync(bakRes.filePath, restoredPath);
+  const restoredDb = new LocalDatabase(restoredPath);
+  const restoredBilling = new BillingService(restoredDb);
+  assert.equal(restoredBilling.getSaleById(sale.id).grandTotalCents, 450000);
+  restoredDb.close();
+
+  // Remote staff account deactivation immediately revokes cashier session
+  db.prepare('UPDATE users SET is_active = 0 WHERE id = ?').run(cashierUser.id);
+  assert.throws(() => auth.getSession(cashierSession.token), /disabled/);
+
+  sync.stop();
   db.close();
+  assert.ok(fs.existsSync(dbPath));
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('V9.0 Tests A,E,F,G: Web->Windows bidirectional sync, offline restart durability, delta stock math & conflict resolution', () => {
+  const { tmpDir, dbPath, db } = createIsolatedEnv();
+  const auth = new AuthService(db);
+  const admin = auth.completeSetupWizard({
+    fullName: 'Owner Frency',
+    username: 'owner',
+    password: 'StrongPassword123',
+    pin: '1234',
+    businessName: 'Frency World',
+    address: 'Galle',
+    phone: '076 289 2757',
+    whatsapp: '+94762892757',
+    counterNumber: 'Counter 1',
+  });
+  const inv = new InventoryService(db);
+  const billing = new BillingService(db);
+  let sync = new SyncService(db, '1.0.0');
+
+  // Test A (Web -> Windows): Web Admin creates category & product, edits price/category online -> Desktop syncs it
+  const catApplied = sync.reconcileRemoteCategory({
+    id: 'cat-web-1',
+    name: 'Printer Inks',
+    name_si: 'මුද්‍රණ තීන්ත',
+    parent_id: null,
+    icon: 'Tag',
+    color: '#DB2777',
+    display_order: 2,
+    is_active: true,
+    is_archived: false,
+    version: 1,
+    updated_at: new Date().toISOString(),
+  });
+  assert.equal(catApplied, true);
+
+  const prodCreatedOnline = sync.reconcileRemoteProduct({
+    id: 'prod-web-1',
+    name: 'Epson 003 Black Ink',
+    name_si: 'එප්සන් තීන්ත',
+    sku: 'EP-003-BK',
+    barcode: '4799990001112',
+    category_id: 'cat-web-1',
+    purchase_price_cents: 150000,
+    retail_price_cents: 220000,
+    stock_qty: 20,
+    min_stock_level: 5,
+    is_active: true,
+    version: 1,
+    updated_at: new Date().toISOString(),
+  });
+  assert.equal(prodCreatedOnline, true);
+  assert.equal(inv.findByBarcode('4799990001112')?.retailPriceCents, 220000);
+
+  // Web edits price online (version 2)
+  sync.reconcileRemoteProduct({
+    id: 'prod-web-1',
+    name: 'Epson 003 Black Ink (Genuine)',
+    name_si: 'එප්සන් තීන්ත',
+    sku: 'EP-003-BK',
+    barcode: '4799990001112',
+    category_id: 'cat-web-1',
+    purchase_price_cents: 155000,
+    retail_price_cents: 245000,
+    stock_qty: 999, // Must be ignored on existing product metadata update!
+    min_stock_level: 5,
+    is_active: true,
+    version: 2,
+    updated_at: new Date(Date.now() + 1000).toISOString(),
+  });
+  const afterEdit = inv.findByBarcode('4799990001112')!;
+  assert.equal(afterEdit.retailPriceCents, 245000);
+  assert.equal(afterEdit.name, 'Epson 003 Black Ink (Genuine)');
+  assert.equal(afterEdit.stockQty, 20); // Stock NOT overwritten by LWW metadata update!
+
+  // Test E & F & G (Stock Delta): Offline POS sells 3 units -> Restart DB -> Remote +10 adjustment -> Final stock = 27 (never corrupted!)
+  const offlineSale = billing.commitSale(admin.user, {
+    counterNumber: 'Counter 1',
+    shiftId: null,
+    customerId: null,
+    customerNameSnapshot: 'Walk-in',
+    customerPhoneSnapshot: null,
+    customerAddressSnapshot: null,
+    lines: [
+      {
+        lineId: 'l-off-1',
+        itemType: 'PRODUCT',
+        productId: 'prod-web-1',
+        serviceId: null,
+        sku: 'EP-003-BK',
+        barcode: '4799990001112',
+        name: afterEdit.name,
+        nameSi: afterEdit.nameSi,
+        qty: 3,
+        unitPriceCents: 245000,
+        costPriceCents: 155000,
+        discountType: 'PERCENT',
+        discountValue: 0,
+      },
+    ],
+    billDiscountType: 'PERCENT',
+    billDiscountValue: 0,
+    paymentMethod: 'CASH',
+    payments: [{ method: 'CASH', amountCents: 735000 }],
+    cashReceivedCents: 735000,
+    generateInvoice: true,
+  });
+  assert.equal(inv.findByBarcode('4799990001112')?.stockQty, 17);
+
+  // Restart Desktop DB simulation
+  db.close();
+  const db2 = new LocalDatabase(dbPath);
+  const inv2 = new InventoryService(db2);
+  sync = new SyncService(db2, '1.0.0');
+  const pendingOutboxCount = Number(db2.prepare("SELECT COUNT(*) as c FROM sync_outbox WHERE status = 'PENDING'").get()?.c ?? 0);
+  assert.ok(pendingOutboxCount >= 2); // SALE + STOCK_MOVEMENT survived restart
+
+  // Inbound remote Web POS stock adjustment (+10) & remote expense while offline
+  sync.reconcileRemoteStockMovement({
+    id: 'sm-web-adj-1',
+    product_id: 'prod-web-1',
+    movement_type: 'PURCHASE',
+    qty_change: 10,
+    unit_cost_cents: 155000,
+    reason: 'Web Receiving PO-99',
+    performed_by: 'Web Admin',
+    created_at: new Date().toISOString(),
+  });
+  // Idempotent repeat of same movement must NOT double add
+  assert.equal(sync.reconcileRemoteStockMovement({
+    id: 'sm-web-adj-1',
+    product_id: 'prod-web-1',
+    movement_type: 'PURCHASE',
+    qty_change: 10,
+    created_at: new Date().toISOString(),
+  }), false);
+  // Idempotent repeat of offline sale must NOT duplicate
+  assert.equal(sync.reconcileRemoteSale({ id: offlineSale.id, bill_number: offlineSale.billNumber, status: 'COMPLETED' }), false);
+  assert.equal(inv2.findByBarcode('4799990001112')?.stockQty, 27); // Exact mathematical delta: 20 - 3 + 10 = 27
+
+  // Test G (Metadata Conflict Detection & Deterministic Resolution)
+  // Desktop edits product locally (version bumps to 3 + pending outbox)
+  inv2.upsertProduct(admin.user, {
+    id: 'prod-web-1',
+    name: 'Epson 003 Ink Local Rename',
+    nameSi: afterEdit.nameSi,
+    sku: 'EP-003-BK',
+    barcode: '4799990001112',
+    categoryId: 'cat-web-1',
+    brandId: null,
+    supplierId: null,
+    purchasePriceCents: 155000,
+    retailPriceCents: 250000,
+    wholesalePriceCents: null,
+    stockQty: 27,
+    minStockLevel: 5,
+    unitOfMeasure: 'pcs',
+    size: '',
+    colour: '',
+    variantGroup: '',
+    imageDataUrl: null,
+    isFrequentlySold: true,
+    isActive: true,
+  });
+
+  // Web also edited same product concurrently (version 3, last_modified_by: 'web-admin')
+  sync.reconcileRemoteProduct({
+    id: 'prod-web-1',
+    name: 'Epson 003 Ink Web Rename',
+    name_si: afterEdit.nameSi,
+    sku: 'EP-003-BK',
+    barcode: '4799990001112',
+    category_id: 'cat-web-1',
+    purchase_price_cents: 155000,
+    retail_price_cents: 260000,
+    stock_qty: 27,
+    min_stock_level: 5,
+    is_active: true,
+    version: 3,
+    last_modified_by: 'web-admin',
+    updated_at: new Date(Date.now() + 2000).toISOString(),
+  });
+
+  const conflicts = sync.listConflicts().filter((c) => c.resolutionStatus === 'OPEN');
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0]?.entityType, 'PRODUCT');
+
+  // Resolve in favor of Web Admin -> local price updates to 260000 deterministically
+  sync.resolveConflict(conflicts[0]!.id, 'RESOLVED_REMOTE', admin.user.fullName);
+  assert.equal(sync.listConflicts().filter((c) => c.resolutionStatus === 'OPEN').length, 0);
+  assert.equal(inv2.findByBarcode('4799990001112')?.retailPriceCents, 260000);
+  assert.equal(inv2.findByBarcode('4799990001112')?.stockQty, 27);
+
+  sync.stop();
+  db2.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

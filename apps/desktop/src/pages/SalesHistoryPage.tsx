@@ -47,7 +47,7 @@ function computePresetRange(preset: DatePreset): { from?: string; to?: string } 
 }
 
 export const SalesHistoryPage: React.FC = () => {
-  const { session, settings, language, can, notify } = useApp();
+  const { session, settings, language, syncRevision, can, notify } = useApp();
   const token = session?.token ?? '';
 
   const [preset, setPreset] = useState<DatePreset>('LAST_3_MONTHS');
@@ -97,7 +97,7 @@ export const SalesHistoryPage: React.FC = () => {
 
   useEffect(() => {
     void loadSales();
-  }, [loadSales]);
+  }, [loadSales, syncRevision]);
 
   const handleOpenInvoice = async (s: SaleRecord) => {
     const updated = await window.frencyApi.pos.ensureInvoice(token, s.id);

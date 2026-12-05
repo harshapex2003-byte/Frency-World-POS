@@ -5,7 +5,7 @@ import { useApp } from '../context/AppContext';
 import { Modal } from '../components/UiPrimitives';
 
 export const InventoryPage: React.FC = () => {
-  const { session, settings, notify, can } = useApp();
+  const { session, settings, syncRevision, notify, can } = useApp();
   const token = session?.token ?? '';
   const canSeeCost = session?.user.role === 'SUPER_ADMIN' || session?.user.role === 'SUPERVISOR';
 
@@ -53,7 +53,7 @@ export const InventoryPage: React.FC = () => {
 
   useEffect(() => {
     void loadData();
-  }, [loadData]);
+  }, [loadData, syncRevision]);
 
   const openNewProduct = async () => {
     const autoBarcode = await window.frencyApi.inventory.generateBarcode(token);

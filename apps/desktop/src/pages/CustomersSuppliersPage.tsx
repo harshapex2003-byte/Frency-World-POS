@@ -12,7 +12,7 @@ import { useApp } from '../context/AppContext';
 import { Modal } from '../components/UiPrimitives';
 
 export const CustomersSuppliersPage: React.FC = () => {
-  const { session, settings, notify } = useApp();
+  const { session, settings, syncRevision, notify } = useApp();
   const token = session?.token ?? '';
   const [tab, setTab] = useState<'CUSTOMERS' | 'CREDIT_AGING' | 'PAYMENTS' | 'SUPPLIERS'>('CUSTOMERS');
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -51,7 +51,7 @@ export const CustomersSuppliersPage: React.FC = () => {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, syncRevision]);
 
   const openStatement = async (c: Customer) => {
     const st = await window.frencyApi.ops.getCustomerStatement(token, c.id);

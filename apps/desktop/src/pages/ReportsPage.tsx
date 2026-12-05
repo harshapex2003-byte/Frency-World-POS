@@ -24,7 +24,7 @@ const REPORT_TYPES = [
 ];
 
 export const ReportsPage: React.FC = () => {
-  const { session, notify } = useApp();
+  const { session, syncRevision, notify } = useApp();
   const token = session?.token ?? '';
 
   const [reportType, setReportType] = useState('MONTHLY_COMPARISON');
@@ -58,7 +58,7 @@ export const ReportsPage: React.FC = () => {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, syncRevision]);
 
   const filteredRows = rows.filter((r) =>
     !search.trim() ? true : JSON.stringify(r).toLowerCase().includes(search.toLowerCase())
