@@ -284,7 +284,9 @@ export class SyncService {
     return {
       enabled: Number(r?.sync_enabled ?? 0) === 1,
       url: String(r?.supabase_url || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, ''),
-      anonKey: String(r?.supabase_anon_key || process.env.VITE_SUPABASE_ANON_KEY || ''),
+      anonKey: String(
+        r?.supabase_anon_key || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || ''
+      ),
       deviceId: String(r?.device_id || 'local'),
       counterNumber: String(r?.counter_number || 'Counter 1'),
     };
