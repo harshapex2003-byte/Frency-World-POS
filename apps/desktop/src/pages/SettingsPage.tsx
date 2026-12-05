@@ -118,12 +118,13 @@ export const SettingsPage: React.FC = () => {
           </label>
           <div>
             <label className="font-semibold text-slate-600">Supabase Project URL</label>
-            <input placeholder="https://xxx.supabase.co" value={form.supabaseUrl || ''} onChange={(e) => setForm({ ...form, supabaseUrl: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+            <input readOnly value={form.supabaseUrl || 'Configured automatically'} className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 mt-1 text-emerald-800" />
           </div>
           <div>
             <label className="font-semibold text-slate-600">Supabase Anon Key</label>
-            <input type="password" placeholder="eyJ..." value={form.supabaseAnonKey || ''} onChange={(e) => setForm({ ...form, supabaseAnonKey: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 mt-1" />
+            <input readOnly type="password" value={form.supabaseAnonKey || 'configured'} className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 mt-1 text-emerald-800" />
           </div>
+          <p className="md:col-span-2 text-emerald-700 font-semibold">Cloud project and automatic sync are preconfigured. Sign in once with the Owner account to activate this PC.</p>
         </div>
 
         <button type="submit" className="rounded-lg bg-[#DB2777] px-5 py-2.5 font-bold text-white">Save All Settings</button>
