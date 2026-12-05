@@ -9,8 +9,10 @@ export default function AdminLoginPage() {
   const router = useRouter();
   const supabase = getSupabaseBrowserClient();
 
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState('harshapex2003@gmail.com');
   const [password, setPassword] = useState('');
+  const [setupMode, setSetupMode] = useState(false);
+  const [notice, setNotice] = useState('');
   const [mfaRequired, setMfaRequired] = useState(false);
   const [mfaFactorId, setMfaFactorId] = useState('');
   const [mfaCode, setMfaCode] = useState('');
@@ -20,7 +22,7 @@ export default function AdminLoginPage() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase) {
-      setError('Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY) are not configured.');
+      setError('Supabase environment variables are not configured.');
       return;
     }
     setError('');
@@ -42,6 +44,32 @@ export default function AdminLoginPage() {
       router.push('/');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOwnerSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) {
+      setError('Supabase environment variables are not configured.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setBusy(true);
+    try {
+      const { data, error: signUpError } = await supabase.auth.signUp({ email, password });
+      if (signUpError) throw signUpError;
+      if (data.session) {
+        setNotice('Owner account created successfully. Opening dashboard…');
+        router.push('/');
+      } else {
+        setNotice('Account created. Check your email and confirm the verification link, then sign in.');
+        setSetupMode(false);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Owner setup failed');
     } finally {
       setBusy(false);
     }
@@ -88,8 +116,14 @@ export default function AdminLoginPage() {
           </div>
         )}
 
+        {notice && (
+          <div className="mb-4 rounded-lg bg-emerald-50 border border-emerald-200 p-3 text-xs font-semibold text-emerald-700">
+            {notice}
+          </div>
+        )}
+
         {!mfaRequired ? (
-          <form onSubmit={handleLogin} className="space-y-4">
+          <form onSubmit={setupMode ? handleOwnerSetup : handleLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">Admin Email</label>
               <input
@@ -115,7 +149,14 @@ export default function AdminLoginPage() {
               disabled={busy}
               className="w-full rounded-xl bg-[#DB2777] py-3 text-sm font-bold text-white hover:bg-[#be185d] disabled:opacity-50"
             >
-              {busy ? 'Authenticating...' : 'Sign In to Cloud Admin'}
+              {busy ? 'Please wait…' : setupMode ? 'Create Secure Owner Account' : 'Sign In to Cloud Admin'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setSetupMode((value) => !value); setError(''); setNotice(''); }}
+              className="w-full text-xs font-semibold text-[#172554] hover:text-[#DB2777]"
+            >
+              {setupMode ? 'Already registered? Sign in' : 'First-time setup? Create owner account'}
             </button>
           </form>
         ) : (
