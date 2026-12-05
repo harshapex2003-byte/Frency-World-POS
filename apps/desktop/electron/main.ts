@@ -96,7 +96,9 @@ function registerIpcHandlers() {
   ipcMain.handle('auth:needsSetup', () => !authService.hasAnyAdmin());
   ipcMain.handle('auth:completeSetup', (_e, raw) => {
     const parsed = SetupWizardSchema.parse(raw);
-    return authService.completeSetupWizard(parsed);
+    const res = authService.completeSetupWizard(parsed);
+    syncService.scheduleImmediateSync();
+    return res;
   });
   ipcMain.handle('auth:login', (_e, raw) => {
     const parsed = LoginSchema.parse(raw);
@@ -122,7 +124,9 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('auth:upsertUser', (_e, token: string, payload) => {
     const session = authService.requirePermission(token, 'users.manage');
-    return authService.upsertUser(session.user, payload);
+    const res = authService.upsertUser(session.user, payload);
+    syncService.scheduleImmediateSync();
+    return res;
   });
   ipcMain.handle('auth:listLoginHistory', (_e, token: string) => {
     authService.requirePermission(token, 'audit.view');
@@ -136,7 +140,9 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('settings:update', (_e, token: string, patch) => {
     const session = authService.requirePermission(token, 'settings.manage');
-    return operationsService.updateSettings(session.user, patch);
+    const res = operationsService.updateSettings(session.user, patch);
+    syncService.scheduleImmediateSync();
+    return res;
   });
 
   // Inventory & Stock Counting
@@ -155,16 +161,21 @@ function registerIpcHandlers() {
   ipcMain.handle('inv:upsertProduct', (_e, token: string, raw) => {
     const session = authService.requirePermission(token, 'inventory.manage');
     const parsed = ProductUpsertSchema.parse(raw);
-    return inventoryService.upsertProduct(session.user, parsed);
+    const res = inventoryService.upsertProduct(session.user, parsed);
+    syncService.scheduleImmediateSync();
+    return res;
   });
   ipcMain.handle('inv:adjustStock', (_e, token: string, payload) => {
     const session = authService.requirePermission(token, 'inventory.adjust');
     inventoryService.adjustStock(session.user, payload);
+    syncService.scheduleImmediateSync();
     return true;
   });
   ipcMain.handle('inv:receivePurchase', (_e, token: string, payload) => {
     const session = authService.requirePermission(token, 'inventory.manage');
-    return inventoryService.receivePurchaseStock(session.user, payload);
+    const res = inventoryService.receivePurchaseStock(session.user, payload);
+    syncService.scheduleImmediateSync();
+    return res;
   });
   ipcMain.handle('inv:listCategories', (_e, token: string) => {
     authService.getSession(token);
@@ -289,6 +300,7 @@ function registerIpcHandlers() {
   ipcMain.handle('inv:approveStockCount', (_e, token: string, sessionId: string, approve: boolean) => {
     const session = authService.requirePermission(token, 'inventory.approve');
     inventoryService.approveStockCountSession(session.user, sessionId, approve);
+    syncService.scheduleImmediateSync();
     return true;
   });
 
@@ -296,15 +308,21 @@ function registerIpcHandlers() {
   ipcMain.handle('pos:commitSale', (_e, token: string, raw) => {
     const session = authService.requirePermission(token, 'pos.sell');
     const parsed = SaleCommitSchema.parse(raw);
-    return billingService.commitSale(session.user, parsed);
+    const res = billingService.commitSale(session.user, parsed);
+    syncService.scheduleImmediateSync();
+    return res;
   });
   ipcMain.handle('pos:ensureInvoice', (_e, token: string, saleId: string) => {
     const session = authService.requirePermission(token, 'pos.invoice.generate');
-    return billingService.ensureInvoiceForSale(session.user, saleId);
+    const res = billingService.ensureInvoiceForSale(session.user, saleId);
+    syncService.scheduleImmediateSync();
+    return res;
   });
   ipcMain.handle('pos:processReturn', (_e, token: string, payload) => {
     const session = authService.requirePermission(token, 'pos.return.process');
-    return billingService.processReturn(session.user, payload);
+    const res = billingService.processReturn(session.user, payload);
+    syncService.scheduleImmediateSync();
+    return res;
   });
   ipcMain.handle('pos:listSales', (_e, token: string, filters) => {
     authService.requirePermission(token, 'pos.history.view');
@@ -383,6 +401,7 @@ function registerIpcHandlers() {
   ipcMain.handle('ops:addExpense', (_e, token: string, payload) => {
     const session = authService.requirePermission(token, 'cash.expenses');
     operationsService.addExpense(session.user, payload);
+    syncService.scheduleImmediateSync();
     return true;
   });
   ipcMain.handle('ops:listExpenses', (_e, token: string) => {
@@ -496,9 +515,11 @@ function registerIpcHandlers() {
   });
 
   // Backup & Restore
-  ipcMain.handle('bak:createNow', (_e, token: string, passphrase?: string) => {
+  ipcMain.handle('bak:createNow', async (_e, token: string, passphrase?: string) => {
     const session = authService.requirePermission(token, 'backup.manage');
-    return backupService.createBackup(session.user.fullName, 'MANUAL', { encryptPassphrase: passphrase });
+    const res = await backupService.createBackup(session.user.fullName, 'MANUAL', { encryptPassphrase: passphrase });
+    syncService.scheduleImmediateSync();
+    return res;
   });
   ipcMain.handle('bak:list', (_e, token: string) => {
     authService.requirePermission(token, 'backup.manage');

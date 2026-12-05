@@ -9,7 +9,7 @@ export default function AdminLoginPage() {
   const router = useRouter();
   const supabase = getSupabaseBrowserClient();
 
-  const [email, setEmail] = useState('harshapex2003@gmail.com');
+  const [identifier, setIdentifier] = useState('Admin');
   const [password, setPassword] = useState('');
   const [setupMode, setSetupMode] = useState(false);
   const [notice, setNotice] = useState('');
@@ -18,6 +18,14 @@ export default function AdminLoginPage() {
   const [mfaCode, setMfaCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const resolveOwnerEmail = (input: string) => {
+    const clean = input.trim();
+    if (clean.toLowerCase() === 'admin') {
+      return process.env.NEXT_PUBLIC_OWNER_EMAIL || 'harshapex2003@gmail.com';
+    }
+    return clean;
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -28,6 +36,7 @@ export default function AdminLoginPage() {
     setError('');
     setBusy(true);
     try {
+      const email = resolveOwnerEmail(identifier);
       const { error: signErr } = await supabase.auth.signInWithPassword({ email, password });
       if (signErr) throw signErr;
 
@@ -59,6 +68,7 @@ export default function AdminLoginPage() {
     setNotice('');
     setBusy(true);
     try {
+      const email = resolveOwnerEmail(identifier);
       const { data, error: signUpError } = await supabase.auth.signUp({ email, password });
       if (signUpError) throw signUpError;
       if (data.session) {
@@ -125,12 +135,13 @@ export default function AdminLoginPage() {
         {!mfaRequired ? (
           <form onSubmit={setupMode ? handleOwnerSetup : handleLogin} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">Admin Email</label>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Admin Username or Email</label>
               <input
                 required
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                type="text"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="Admin"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
               />
             </div>
@@ -153,7 +164,11 @@ export default function AdminLoginPage() {
             </button>
             <button
               type="button"
-              onClick={() => { setSetupMode((value) => !value); setError(''); setNotice(''); }}
+              onClick={() => {
+                setSetupMode((value) => !value);
+                setError('');
+                setNotice('');
+              }}
               className="w-full text-xs font-semibold text-[#172554] hover:text-[#DB2777]"
             >
               {setupMode ? 'Already registered? Sign in' : 'First-time setup? Create owner account'}

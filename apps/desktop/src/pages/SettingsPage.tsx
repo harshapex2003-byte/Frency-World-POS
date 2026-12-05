@@ -148,7 +148,7 @@ export const SettingsPage: React.FC = () => {
           </button>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-          <input placeholder="Supabase Admin Email" value={cloudEmail} onChange={(e) => setCloudEmail(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2" />
+          <input placeholder="Admin Username (Admin) or Email" value={cloudEmail} onChange={(e) => setCloudEmail(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2" />
           <input type="password" placeholder="Supabase Admin Password" value={cloudPassword} onChange={(e) => setCloudPassword(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2" />
           <button
             type="button"

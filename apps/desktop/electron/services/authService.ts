@@ -85,6 +85,27 @@ export class AuthService {
           now,
           now
         );
+
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'STAFF_ACCOUNT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          userId,
+          JSON.stringify({
+            id: userId,
+            username: input.username.toLowerCase(),
+            full_name: input.fullName,
+            role: 'SUPER_ADMIN',
+            permissions_json: permissions,
+            is_active: true,
+            last_login_at: now,
+            updated_at: now,
+          }),
+          now
+        );
     });
 
     return this.createSession({

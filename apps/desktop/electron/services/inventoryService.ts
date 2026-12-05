@@ -237,6 +237,8 @@ export class InventoryService {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', ?, ?)`
         )
         .run(crypto.randomUUID(), input.productId, input.movementType, delta, prev, next, unitCost, input.reason, actor.id, now);
+
+      this.queueProductSync(input.productId, now);
     });
   }
 
@@ -413,6 +415,7 @@ export class InventoryService {
               actor.id,
               now
             );
+          this.queueProductSync(String(item.product_id), now);
         }
       }
 
@@ -526,6 +529,17 @@ export class InventoryService {
          ORDER BY sm.created_at DESC LIMIT ?`
       )
       .all(limit);
+  }
+
+  private queueProductSync(productId: string, now: string): void {
+    const saved = this.listProducts({ includeInactive: true }).find((p) => p.id === productId);
+    if (!saved) return;
+    this.db
+      .prepare(
+        `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+         VALUES (?, 'PRODUCT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+      )
+      .run(crypto.randomUUID(), productId, JSON.stringify(saved), now);
   }
 
   private mapProduct(r: Record<string, unknown>): Product {

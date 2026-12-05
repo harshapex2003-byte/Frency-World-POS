@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import os from 'node:os';
 import type { LocalDatabase } from '../db/sqliteAdapter';
 
@@ -15,6 +16,7 @@ export interface SyncStatusSnapshot {
 
 export class SyncService {
   private timer: NodeJS.Timeout | null = null;
+  private immediateTimer: NodeJS.Timeout | null = null;
   private isSyncing = false;
   private lastError: string | null = null;
   private accessToken: string | null = null;
@@ -24,6 +26,7 @@ export class SyncService {
 
   start(): void {
     this.loadStoredCloudSession();
+    void this.syncNow();
     this.timer = setInterval(() => {
       void this.syncNow();
     }, 30_000);
@@ -34,13 +37,29 @@ export class SyncService {
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.immediateTimer) {
+      clearTimeout(this.immediateTimer);
+      this.immediateTimer = null;
+    }
   }
 
-  async signInCloudOwner(email: string, password: string): Promise<{ ok: boolean; error?: string }> {
+  /**
+   * Triggers a near-real-time debounced cloud push right after any local write.
+   */
+  scheduleImmediateSync(): void {
+    if (this.immediateTimer) clearTimeout(this.immediateTimer);
+    this.immediateTimer = setTimeout(() => {
+      void this.syncNow();
+    }, 500);
+  }
+
+  async signInCloudOwner(identifier: string, password: string): Promise<{ ok: boolean; error?: string }> {
     const cfg = this.getCloudConfig();
     if (!cfg.url || !cfg.anonKey) {
-      return { ok: false, error: 'Configure Supabase URL and Anon Key in Settings first.' };
+      return { ok: false, error: 'Configure Supabase URL and Publishable/Anon Key in Settings first.' };
     }
+    const clean = identifier.trim();
+    const email = clean.toLowerCase() === 'admin' ? 'harshapex2003@gmail.com' : clean;
     try {
       const res = await fetch(`${cfg.url}/auth/v1/token?grant_type=password`, {
         method: 'POST',
@@ -58,10 +77,141 @@ export class SyncService {
       this.refreshToken = String(json.refresh_token || '');
       this.saveMeta('cloud_access_token', this.accessToken);
       this.saveMeta('cloud_refresh_token', this.refreshToken);
+      this.enqueueInitialBackfill();
+      void this.syncNow();
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  /**
+   * Ensures all existing local records (Admin account, products, sales, expenses, settings, backups)
+   * are queued once so nothing created before cloud sign-in is missed.
+   */
+  enqueueInitialBackfill(): void {
+    const done = this.db.prepare("SELECT value FROM sync_metadata WHERE key = 'backfilled_v1'").get();
+    if (done) return;
+
+    const now = new Date().toISOString();
+    const cfg = this.getCloudConfig();
+
+    this.db.transaction(() => {
+      // Settings
+      const s = this.db.prepare("SELECT * FROM business_settings WHERE id = 'default'").get();
+      if (s) {
+        this.queueOutbox('SETTINGS', 'default', {
+          id: 'default',
+          business_name: s.business_name,
+          business_category: s.business_category,
+          address: s.address,
+          phone: s.phone,
+          whatsapp: s.whatsapp,
+          cashier_max_discount_percent: Number(s.cashier_max_discount_percent),
+          enable_credit_sales: Number(s.enable_credit_sales) === 1,
+          enable_split_payments: Number(s.enable_split_payments) === 1,
+          updated_at: String(s.updated_at),
+        }, now);
+      }
+
+      // All staff accounts (never password hashes)
+      const users = this.db.prepare('SELECT * FROM users').all();
+      for (const u of users) {
+        this.queueOutbox('STAFF_ACCOUNT', String(u.id), {
+          id: u.id,
+          username: u.username,
+          full_name: u.full_name,
+          role: u.role,
+          permissions_json: JSON.parse(String(u.permissions_json || '[]')),
+          is_active: Number(u.is_active) === 1,
+          last_login_at: u.last_login_at,
+          updated_at: u.updated_at,
+        }, now);
+      }
+
+      // All products
+      const products = this.db
+        .prepare('SELECT p.*, c.name as category_name FROM products p LEFT JOIN categories c ON c.id = p.category_id')
+        .all();
+      for (const p of products) {
+        this.queueOutbox('PRODUCT', String(p.id), {
+          id: p.id,
+          name: p.name,
+          nameSi: p.name_si || '',
+          sku: p.sku,
+          barcode: p.barcode || '',
+          categoryName: p.category_name || null,
+          purchasePriceCents: Number(p.purchase_price_cents),
+          retailPriceCents: Number(p.retail_price_cents),
+          stockQty: Number(p.stock_qty),
+          minStockLevel: Number(p.min_stock_level),
+          isActive: Number(p.is_active) === 1,
+          updatedAt: p.updated_at,
+        }, now);
+      }
+
+      // All sales with items
+      const sales = this.db.prepare('SELECT * FROM sales').all();
+      for (const sale of sales) {
+        const items = this.db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(sale.id);
+        this.queueOutbox('SALE', String(sale.id), {
+          id: sale.id,
+          billNumber: sale.bill_number,
+          invoiceNumber: sale.invoice_number,
+          status: sale.status,
+          paymentStatus: sale.payment_status,
+          paymentMethod: sale.payment_method,
+          counterNumber: sale.counter_number,
+          cashierId: sale.cashier_id,
+          cashierName: sale.cashier_name,
+          customerName: sale.customer_name,
+          subtotalCents: Number(sale.subtotal_cents),
+          itemDiscountCents: Number(sale.item_discount_cents),
+          billDiscountCents: Number(sale.bill_discount_cents),
+          totalDiscountCents: Number(sale.total_discount_cents),
+          taxAmountCents: Number(sale.tax_amount_cents),
+          grandTotalCents: Number(sale.grand_total_cents),
+          paidAmountCents: Number(sale.paid_amount_cents),
+          outstandingCents: Number(sale.outstanding_cents),
+          totalCostCents: Number(sale.total_cost_cents),
+          grossProfitCents: Number(sale.gross_profit_cents),
+          items,
+          deviceId: cfg.deviceId,
+          createdAt: sale.created_at,
+        }, now);
+      }
+
+      // All expenses
+      const expenses = this.db.prepare('SELECT * FROM expenses').all();
+      for (const ex of expenses) {
+        this.queueOutbox('EXPENSE', String(ex.id), {
+          id: ex.id,
+          category: ex.category,
+          description: ex.description,
+          amount_cents: Number(ex.amount_cents),
+          payment_method: ex.payment_method,
+          recorded_by: ex.recorded_by,
+          expense_date: ex.expense_date,
+          created_at: ex.created_at,
+        }, now);
+      }
+
+      // All backup records
+      const backups = this.db.prepare('SELECT * FROM backup_records').all();
+      for (const b of backups) {
+        this.queueOutbox('BACKUP_RECORD', String(b.id), {
+          id: b.id,
+          file_path: b.file_path,
+          size_bytes: Number(b.size_bytes),
+          trigger_type: b.trigger_type,
+          status: b.status,
+          created_by: b.created_by,
+          created_at: b.created_at,
+        }, now);
+      }
+
+      this.saveMeta('backfilled_v1', now);
+    });
   }
 
   getStatus(): SyncStatusSnapshot {
@@ -92,13 +242,14 @@ export class SyncService {
 
     this.isSyncing = true;
     try {
+      this.enqueueInitialBackfill();
       const nowIso = new Date().toISOString();
       const pendingRows = this.db
         .prepare(
           `SELECT * FROM sync_outbox
            WHERE status IN ('PENDING', 'FAILED')
            AND (next_retry_at IS NULL OR next_retry_at <= ?)
-           ORDER BY created_at ASC LIMIT 25`
+           ORDER BY created_at ASC LIMIT 50`
         )
         .all(nowIso);
 
@@ -123,6 +274,13 @@ export class SyncService {
         }
       }
 
+      const lastBak = this.db
+        .prepare("SELECT created_at FROM backup_records WHERE status = 'SUCCESS' ORDER BY created_at DESC LIMIT 1")
+        .get();
+      const remainingPending = Number(
+        this.db.prepare("SELECT COUNT(*) as c FROM sync_outbox WHERE status IN ('PENDING','FAILED')").get()?.c ?? 0
+      );
+
       // Heartbeat shop device status
       await this.upsertSupabaseTable(cfg.url, cfg.anonKey, 'shop_devices', {
         id: cfg.deviceId,
@@ -132,7 +290,8 @@ export class SyncService {
         is_online: true,
         last_seen_at: new Date().toISOString(),
         last_sync_at: new Date().toISOString(),
-        pending_sync_count: 0,
+        last_backup_at: lastBak ? String(lastBak.created_at) : null,
+        pending_sync_count: remainingPending,
       });
 
       // Pull remote staff permissions & settings updates safely
@@ -147,6 +306,15 @@ export class SyncService {
     }
 
     return this.getStatus();
+  }
+
+  private queueOutbox(entityType: string, entityId: string, payload: unknown, createdAt: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+         VALUES (?, ?, ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+      )
+      .run(crypto.randomUUID(), entityType, entityId, JSON.stringify(payload), createdAt);
   }
 
   private async pushEntity(url: string, anonKey: string, entityType: string, payload: Record<string, unknown>): Promise<void> {
@@ -203,6 +371,12 @@ export class SyncService {
       case 'SETTINGS':
         await this.upsertSupabaseTable(url, anonKey, 'business_settings_sync', payload);
         break;
+      case 'BACKUP_RECORD':
+        await this.upsertSupabaseTable(url, anonKey, 'backup_records_sync', payload);
+        break;
+      case 'AUDIT_LOG':
+        await this.upsertSupabaseTable(url, anonKey, 'audit_logs_sync', payload);
+        break;
       default:
         break;
     }
@@ -216,14 +390,46 @@ export class SyncService {
         Authorization: `Bearer ${this.accessToken}`,
       },
     });
-    if (!res.ok) return;
-    const rows = (await res.json()) as Array<{ id: string; permissions_json: string[]; is_active: boolean; updated_at: string }>;
-    for (const r of rows) {
-      const local = this.db.prepare('SELECT updated_at FROM users WHERE id = ?').get(r.id);
-      if (local && new Date(r.updated_at).getTime() > new Date(String(local.updated_at)).getTime()) {
+    if (res.ok) {
+      const rows = (await res.json()) as Array<{ id: string; permissions_json: string[]; is_active: boolean; updated_at: string }>;
+      for (const r of rows) {
+        const local = this.db.prepare('SELECT updated_at FROM users WHERE id = ?').get(r.id);
+        if (local && new Date(r.updated_at).getTime() > new Date(String(local.updated_at)).getTime()) {
+          this.db
+            .prepare('UPDATE users SET permissions_json = ?, is_active = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(r.permissions_json), r.is_active ? 1 : 0, r.updated_at, r.id);
+        }
+      }
+    }
+
+    // Apply remote business settings updates (discount limit, credit/split toggles)
+    const setRes = await fetch(`${url}/rest/v1/business_settings_sync?id=eq.default&select=*`, {
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${this.accessToken}`,
+      },
+    });
+    if (setRes.ok) {
+      const setRows = (await setRes.json()) as Array<Record<string, unknown>>;
+      const remoteSet = setRows[0];
+      const localSet = this.db.prepare("SELECT updated_at FROM business_settings WHERE id = 'default'").get();
+      if (
+        remoteSet &&
+        localSet &&
+        new Date(String(remoteSet.updated_at)).getTime() > new Date(String(localSet.updated_at)).getTime()
+      ) {
         this.db
-          .prepare('UPDATE users SET permissions_json = ?, is_active = ?, updated_at = ? WHERE id = ?')
-          .run(JSON.stringify(r.permissions_json), r.is_active ? 1 : 0, r.updated_at, r.id);
+          .prepare(
+            `UPDATE business_settings SET
+              cashier_max_discount_percent = ?, enable_credit_sales = ?, enable_split_payments = ?, updated_at = ?
+             WHERE id = 'default'`
+          )
+          .run(
+            Number(remoteSet.cashier_max_discount_percent ?? 5),
+            remoteSet.enable_credit_sales ? 1 : 0,
+            remoteSet.enable_split_payments ? 1 : 0,
+            String(remoteSet.updated_at)
+          );
       }
     }
   }

@@ -91,6 +91,26 @@ export class BackupService {
         )
         .run(id, finalFile, usbCopyPath, sizeBytes, checksum, encryptedFlag, triggerType, actorName, now);
 
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'BACKUP_RECORD', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          id,
+          JSON.stringify({
+            id,
+            file_path: finalFile,
+            size_bytes: sizeBytes,
+            trigger_type: triggerType,
+            status: 'SUCCESS',
+            created_by: actorName,
+            created_at: now,
+          }),
+          now
+        );
+
       this.pruneOldBackups(targetDir, retentionDays);
       return { id, filePath: finalFile, sizeBytes, checksum };
     } catch (err) {

@@ -320,6 +320,20 @@ export class BillingService {
           'INSERT OR IGNORE INTO invoice_references (id, sale_id, invoice_number, generated_by, created_at) VALUES (?, ?, ?, ?, ?)'
         )
         .run(crypto.randomUUID(), saleId, invoiceNumber, actor.id, now);
+
+      const updatedSale = this.getSaleById(saleId);
+      const settingsRow = this.db.prepare("SELECT device_id FROM business_settings WHERE id = 'default'").get();
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'SALE', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          saleId,
+          JSON.stringify({ ...updatedSale, deviceId: String(settingsRow?.device_id || 'local') }),
+          now
+        );
     });
 
     return this.getSaleById(saleId);
@@ -595,7 +609,7 @@ export class BillingService {
     userId: string,
     now: string
   ): void {
-    const prod = this.db.prepare('SELECT stock_qty, purchase_price_cents FROM products WHERE id = ?').get(productId);
+    const prod = this.db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
     if (!prod) return;
     const prev = Number(prod.stock_qty);
     const next = Math.max(0, prev - qty);
@@ -618,6 +632,30 @@ export class BillingService {
         refId,
         reason,
         userId,
+        now
+      );
+
+    this.db
+      .prepare(
+        `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+         VALUES (?, 'PRODUCT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+      )
+      .run(
+        crypto.randomUUID(),
+        productId,
+        JSON.stringify({
+          id: String(prod.id),
+          name: String(prod.name),
+          nameSi: String(prod.name_si || ''),
+          sku: String(prod.sku),
+          barcode: String(prod.barcode || ''),
+          purchasePriceCents: Number(prod.purchase_price_cents),
+          retailPriceCents: Number(prod.retail_price_cents),
+          stockQty: next,
+          minStockLevel: Number(prod.min_stock_level),
+          isActive: Number(prod.is_active) === 1,
+          updatedAt: now,
+        }),
         now
       );
   }

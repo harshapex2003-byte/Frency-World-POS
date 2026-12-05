@@ -122,6 +122,9 @@ export default function RemoteAdminDashboardPage() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'products_sync' }, () => void fetchAll())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'shop_devices' }, () => void fetchAll())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses_sync' }, () => void fetchAll())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'staff_accounts_sync' }, () => void fetchAll())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'business_settings_sync' }, () => void fetchAll())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'backup_records_sync' }, () => void fetchAll())
       .subscribe();
 
     return () => {
