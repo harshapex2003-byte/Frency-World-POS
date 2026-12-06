@@ -553,6 +553,8 @@ test('V10.0 Storage, Compressed GZIP Backups, GFS Retention, External Drive Copy
     CREATE TABLE business_settings (id TEXT PRIMARY KEY);
     CREATE TABLE products (id TEXT PRIMARY KEY);
     CREATE TABLE backup_records (id TEXT PRIMARY KEY);
+    CREATE TABLE services (id TEXT PRIMARY KEY);
+    CREATE TABLE cashier_shifts (id TEXT PRIMARY KEY);
     INSERT INTO schema_migrations (version, name, applied_at) VALUES
       (1, 'initial_pos_erp_schema', '2026-01-01T00:00:00Z'),
       (2, 'v6_thermal_printing_and_branding_fields', '2026-01-01T00:00:00Z'),
@@ -564,6 +566,102 @@ test('V10.0 Storage, Compressed GZIP Backups, GFS Retention, External Drive Copy
   assert.ok(migBackups.some((f) => f.startsWith('pre-migration-') && f.endsWith('.db')));
   v4Db.close();
 
+  db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('V11.0 Unified Services, Cash Shifts & Cash Movements Bidirectional Reconciliation', () => {
+  const { tmpDir, db } = createIsolatedEnv();
+  const auth = new AuthService(db);
+  const admin = auth.completeSetupWizard({
+    fullName: 'Owner Frency',
+    username: 'owner',
+    password: 'StrongPassword123',
+    pin: '1234',
+    businessName: 'Frency World',
+    address: 'Galle',
+    phone: '076 289 2757',
+    whatsapp: '+94762892757',
+    counterNumber: 'Counter 1',
+  });
+  const inv = new InventoryService(db);
+  const ops = new OperationsService(db);
+  const sync = new SyncService(db, '1.0.0');
+
+  // Local Service upsert emits SERVICE outbox event
+  inv.upsertService({
+    name: 'A4 Color Print',
+    nameSi: 'වර්ණ මුද්‍රණය',
+    code: 'PRT-CLR',
+    category: 'Printing',
+    pricingUnit: 'PAGE',
+    defaultPriceCents: 10000,
+    costEstimateCents: 2500,
+    materialProductId: null,
+    materialQtyPerUnit: 0,
+    isActive: true,
+  });
+  assert.ok(db.prepare("SELECT id FROM sync_outbox WHERE entity_type = 'SERVICE'").get());
+
+  // Local Cash Shift open + Cash In + close emit CASH_SHIFT and CASH_MOVEMENT outbox events
+  const sh = ops.openShift(admin.user, 'Counter 1', 500000);
+  ops.addCashMovement(admin.user, String(sh.id), 'CASH_IN', 250000, 'Float top-up');
+  ops.closeShift(admin.user, String(sh.id), 750000, 'Clean close');
+  assert.equal(db.prepare("SELECT COUNT(*) as c FROM sync_outbox WHERE entity_type = 'CASH_SHIFT'").get()?.c, 2);
+  assert.equal(db.prepare("SELECT COUNT(*) as c FROM sync_outbox WHERE entity_type = 'CASH_MOVEMENT'").get()?.c, 1);
+
+  // Remote Web service & remote Web cash shift + movement reconcile cleanly & idempotently
+  const srvApplied = sync.reconcileRemoteService({
+    id: 'srv-web-1',
+    name: 'Spiral Binding',
+    name_si: 'බයින්ඩින්',
+    code: 'BIND-SP',
+    category: 'Binding',
+    pricing_unit: 'ITEM',
+    default_price_cents: 25000,
+    cost_estimate_cents: 6000,
+    material_product_id: null,
+    material_qty_per_unit: 0,
+    is_active: true,
+    version: 1,
+    updated_at: '2026-12-06T05:00:00.000Z',
+  });
+  assert.equal(srvApplied, true);
+  assert.ok(inv.listServices().some((s) => s.code === 'BIND-SP'));
+
+  const shApplied = sync.reconcileRemoteCashShift({
+    id: 'sh-web-1',
+    user_id: admin.user.id,
+    user_name: 'Owner Frency',
+    counter_number: 'Web Counter',
+    status: 'OPEN',
+    opening_cash_cents: 300000,
+    expected_cash_cents: 300000,
+    opened_at: '2026-12-06T05:00:00.000Z',
+    version: 1,
+    updated_at: '2026-12-06T05:00:00.000Z',
+  });
+  assert.equal(shApplied, true);
+  assert.equal(sync.reconcileRemoteCashMovement({
+    id: 'cm-web-1',
+    shift_id: 'sh-web-1',
+    type: 'CASH_OUT',
+    amount_cents: 50000,
+    reason: 'Courier',
+    recorded_by: 'Owner Frency',
+    created_at: '2026-12-06T05:05:00.000Z',
+  }), true);
+  assert.equal(sync.reconcileRemoteCashMovement({
+    id: 'cm-web-1',
+    shift_id: 'sh-web-1',
+    type: 'CASH_OUT',
+    amount_cents: 50000,
+    reason: 'Courier',
+    recorded_by: 'Owner Frency',
+    created_at: '2026-12-06T05:05:00.000Z',
+  }), false); // Idempotent duplicate ignored
+
+  sync.stop();
   db.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

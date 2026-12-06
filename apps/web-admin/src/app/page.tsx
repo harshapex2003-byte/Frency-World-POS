@@ -2,72 +2,78 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { formatLkr } from '@frency/shared';
+import { t, type Language } from '@frency/shared';
 import {
-  AlertTriangle,
+  Activity,
+  BarChart3,
   Boxes,
+  ClipboardCheck,
   Cloud,
   CloudOff,
+  FolderTree,
+  HardDriveDownload,
+  History,
+  LayoutDashboard,
   LogOut,
   Menu,
+  PackageCheck,
+  Printer,
   RefreshCw,
+  Settings,
+  ShieldAlert,
   ShoppingCart,
-  TrendingUp,
+  Truck,
+  Users,
+  Wallet,
+  Wrench,
   X,
 } from 'lucide-react';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { DocumentModal } from '@/components/DocumentModal';
 import { ErpModulesPartA } from '@/components/ErpModulesPartA';
 import { ErpModulesPartB } from '@/components/ErpModulesPartB';
+import { PrinterSettingsModule, ServicesModule } from '@/components/ErpModulesPartC';
+import { WebOverview } from '@/components/WebOverview';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
-import type {
-  WebAuditRow,
-  WebBackupRow,
-  WebCategoryRow,
-  WebConflictRow,
-  WebCustomerPaymentRow,
-  WebCustomerRow,
-  WebDeviceRow,
-  WebExpenseRow,
-  WebProductRow,
-  WebRemotePrintJobRow,
-  WebReturnRow,
-  WebSaleRow,
-  WebSettingsRow,
-  WebStaffRow,
-  WebStockCountRow,
-  WebStockMovementRow,
-  WebSupplierRow,
+import {
+  hasWebPerm,
+  type WebAdminProfileRow,
+  type WebAuditRow,
+  type WebBackupRow,
+  type WebCashMovementRow,
+  type WebCashShiftRow,
+  type WebCategoryRow,
+  type WebConflictRow,
+  type WebCustomerPaymentRow,
+  type WebCustomerRow,
+  type WebDeviceRow,
+  type WebExpenseRow,
+  type WebProductRow,
+  type WebRemotePrintJobRow,
+  type WebReturnRow,
+  type WebSaleRow,
+  type WebServiceRow,
+  type WebSettingsRow,
+  type WebStaffRow,
+  type WebStockCountRow,
+  type WebStockMovementRow,
+  type WebSupplierRow,
 } from '@/lib/webTypes';
 
 type AdminTab =
   | 'OVERVIEW'
+  | 'OPERATIONS'
   | 'SALES'
   | 'INVENTORY'
   | 'CATEGORIES'
   | 'STOCK_COUNTS'
+  | 'SERVICES'
   | 'CUSTOMERS_CREDIT'
   | 'SUPPLIERS'
   | 'EXPENSES'
   | 'REPORTS'
+  | 'PRINTER_SETTINGS'
   | 'STAFF'
-  | 'SETTINGS'
-  | 'OPERATIONS';
-
-const NAV_TABS: Array<{ id: AdminTab; label: string }> = [
-  { id: 'OVERVIEW', label: 'Overview' },
-  { id: 'SALES', label: 'Sales & Returns' },
-  { id: 'INVENTORY', label: 'Products & Stock' },
-  { id: 'CATEGORIES', label: 'Categories' },
-  { id: 'STOCK_COUNTS', label: 'Stock Counts' },
-  { id: 'CUSTOMERS_CREDIT', label: 'Customers & Credit' },
-  { id: 'SUPPLIERS', label: 'Suppliers' },
-  { id: 'EXPENSES', label: 'Expenses' },
-  { id: 'REPORTS', label: 'Reports & Export' },
-  { id: 'STAFF', label: 'Staff & RBAC' },
-  { id: 'SETTINGS', label: 'Settings & Templates' },
-  { id: 'OPERATIONS', label: 'Print Queue, Sync & 2FA' },
-];
+  | 'SETTINGS';
 
 export default function RemoteAdminDashboardPage() {
   const router = useRouter();
@@ -80,6 +86,11 @@ export default function RemoteAdminDashboardPage() {
   const [lastFetchedAt, setLastFetchedAt] = useState<string | null>(null);
   const [tab, setTab] = useState<AdminTab>('OVERVIEW');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [lang, setLang] = useState<Language>('en');
+  const [nowText, setNowText] = useState('');
+
+  const [profile, setProfile] = useState<WebAdminProfileRow | null>(null);
+  const [unauthorized, setUnauthorized] = useState(false);
 
   const [devices, setDevices] = useState<WebDeviceRow[]>([]);
   const [sales, setSales] = useState<WebSaleRow[]>([]);
@@ -88,6 +99,9 @@ export default function RemoteAdminDashboardPage() {
   const [customers, setCustomers] = useState<WebCustomerRow[]>([]);
   const [creditPayments, setCreditPayments] = useState<WebCustomerPaymentRow[]>([]);
   const [suppliers, setSuppliers] = useState<WebSupplierRow[]>([]);
+  const [services, setServices] = useState<WebServiceRow[]>([]);
+  const [cashShifts, setCashShifts] = useState<WebCashShiftRow[]>([]);
+  const [cashMovements, setCashMovements] = useState<WebCashMovementRow[]>([]);
   const [expenses, setExpenses] = useState<WebExpenseRow[]>([]);
   const [staff, setStaff] = useState<WebStaffRow[]>([]);
   const [settings, setSettings] = useState<WebSettingsRow | null>(null);
@@ -104,6 +118,21 @@ export default function RemoteAdminDashboardPage() {
   const [docSale, setDocSale] = useState<WebSaleRow | null>(null);
   const [docPay, setDocPay] = useState<WebCustomerPaymentRow | null>(null);
 
+  useEffect(() => {
+    const tick = () => {
+      setNowText(
+        new Date().toLocaleString('en-GB', {
+          timeZone: 'Asia/Colombo',
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        })
+      );
+    };
+    tick();
+    const id = setInterval(tick, 15000);
+    return () => clearInterval(id);
+  }, []);
+
   const fetchAll = useCallback(async () => {
     if (!supabase) return;
     setSyncing(true);
@@ -114,8 +143,24 @@ export default function RemoteAdminDashboardPage() {
         return;
       }
 
+      const { data: profData, error: profErr } = await supabase
+        .from('admin_profiles')
+        .select('*')
+        .eq('id', userRes.user.id)
+        .maybeSingle();
+
+      const activeProf = (profData as WebAdminProfileRow | null) ?? null;
+      if (profErr || !activeProf || !activeProf.is_active) {
+        setProfile(null);
+        setUnauthorized(true);
+        return;
+      }
+      setProfile(activeProf);
+      setUnauthorized(false);
+
       const [
         devRes, salRes, prodRes, catRes, custRes, cpayRes, supRes, expRes, stfRes, setRes, movRes, scRes, retRes, pjRes, bakRes, confRes, audRes,
+        srvRes, shRes, cmRes,
       ] = await Promise.all([
         supabase.from('shop_devices').select('*').order('last_seen_at', { ascending: false }),
         supabase.from('sales_sync').select('*').order('created_at', { ascending: false }).limit(500),
@@ -134,6 +179,9 @@ export default function RemoteAdminDashboardPage() {
         supabase.from('backup_records_sync').select('*').order('created_at', { ascending: false }).limit(30),
         supabase.from('sync_conflicts_sync').select('*').order('detected_at', { ascending: false }).limit(50),
         supabase.from('audit_logs_sync').select('*').order('created_at', { ascending: false }).limit(100),
+        supabase.from('services_sync').select('*').order('category', { ascending: true }),
+        supabase.from('cash_shifts_sync').select('*').order('opened_at', { ascending: false }).limit(50),
+        supabase.from('cash_movements_sync').select('*').order('created_at', { ascending: false }).limit(100),
       ]);
 
       setDevices((devRes.data as WebDeviceRow[]) || []);
@@ -153,6 +201,9 @@ export default function RemoteAdminDashboardPage() {
       setBackups((bakRes.data as WebBackupRow[]) || []);
       setConflicts((confRes.data as WebConflictRow[]) || []);
       setAudits((audRes.data as WebAuditRow[]) || []);
+      setServices(!srvRes.error ? ((srvRes.data as WebServiceRow[]) || []) : []);
+      setCashShifts(!shRes.error ? ((shRes.data as WebCashShiftRow[]) || []) : []);
+      setCashMovements(!cmRes.error ? ((cmRes.data as WebCashMovementRow[]) || []) : []);
       setLastFetchedAt(new Date().toISOString());
       setSyncErr(null);
     } catch (err) {
@@ -191,6 +242,9 @@ export default function RemoteAdminDashboardPage() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'remote_print_jobs' }, trigger)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'sync_conflicts_sync' }, trigger)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'business_settings_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'services_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_shifts_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_movements_sync' }, trigger)
       .subscribe((st) => setRealtimeLive(st === 'SUBSCRIBED'));
 
     return () => {
@@ -202,7 +256,7 @@ export default function RemoteAdminDashboardPage() {
 
   if (!supabase) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 text-center">
+      <div className="min-h-screen flex items-center justify-center p-6 text-center bg-[#F8FAFC]">
         <div className="max-w-md rounded-2xl bg-white p-6 shadow border border-slate-200">
           <h1 className="text-lg font-extrabold text-[#172554]">Supabase Not Configured</h1>
           <p className="text-xs text-slate-600 mt-2">
@@ -214,265 +268,321 @@ export default function RemoteAdminDashboardPage() {
   }
 
   if (loading) {
-    return <div className="min-h-screen flex items-center justify-center text-sm font-bold text-[#172554]">Loading Frency World Cloud ERP...</div>;
+    return <div className="min-h-screen flex items-center justify-center text-sm font-bold text-[#172554]">Loading Frency World Smart POS &amp; ERP...</div>;
   }
 
-  const primaryDevice = devices[0];
-  const lastSeenMs = primaryDevice?.last_seen_at ? new Date(primaryDevice.last_seen_at).getTime() : 0;
-  const shopPcOnline = Boolean(primaryDevice?.is_online && Date.now() - lastSeenMs < 3 * 60 * 1000);
-  const openConflicts = conflicts.filter((c) => c.resolution_status === 'OPEN').length + Number(primaryDevice?.conflict_count || 0);
-  const pendingShopCount = Number(primaryDevice?.pending_sync_count || 0);
-
-  const now = new Date();
-  const todayPrefix = now.toISOString().slice(0, 10);
-  const startOf3MonthsIso = new Date(now.getFullYear(), now.getMonth() - 2, 1).toISOString();
-  const todaySales = sales.filter((s) => s.created_at.startsWith(todayPrefix));
-  const last3MSales = sales.filter((s) => s.created_at >= startOf3MonthsIso);
-  const todayRevenueCents = todaySales.reduce((a, s) => a + Number(s.grand_total_cents), 0);
-  const last3MRevenueCents = last3MSales.reduce((a, s) => a + Number(s.grand_total_cents), 0);
-  const totalProfitCents = last3MSales.reduce((a, s) => a + Number(s.gross_profit_cents), 0);
-  const totalExpensesCents = expenses.filter((e) => e.expense_date >= startOf3MonthsIso.slice(0, 10)).reduce((a, e) => a + Number(e.amount_cents), 0);
-  const lowStock = products.filter((p) => Number(p.stock_qty) <= Number(p.min_stock_level));
-  const stockValueCents = products.reduce((a, p) => a + Number(p.stock_qty) * Number(p.purchase_price_cents), 0);
-  const totalOutstandingCreditCents = customers.reduce((a, c) => a + Number(c.outstanding_balance_cents), 0);
-
-  const monthlyMap = new Map<string, { month: string; Sales: number; Profit: number }>();
-  for (const s of last3MSales) {
-    const m = s.created_at.slice(0, 7);
-    const cur = monthlyMap.get(m) || { month: m, Sales: 0, Profit: 0 };
-    cur.Sales += Math.round(Number(s.grand_total_cents) / 100);
-    cur.Profit += Math.round(Number(s.gross_profit_cents) / 100);
-    monthlyMap.set(m, cur);
-  }
-  const chartData = Array.from(monthlyMap.values()).sort((a, b) => a.month.localeCompare(b.month));
-
-  return (
-    <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
-      <header className="bg-[#172554] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow sticky top-0 z-30">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((v) => !v)}
-            className="lg:hidden rounded-lg bg-white/10 p-2"
-            aria-label="Toggle navigation"
-          >
-            {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-          </button>
-          <div className="h-9 w-9 rounded-lg bg-white text-[#172554] font-extrabold flex items-center justify-center border-b-4 border-[#DB2777]">
-            FW
-          </div>
-          <div>
-            <h1 className="text-sm sm:text-base font-extrabold leading-tight">Frency World — Full Cloud POS &amp; ERP</h1>
-            <p className="text-[11px] text-slate-300">Harsh Apex Digital Solutions · V9.0</p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span
-            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-bold ${
-              !browserOnline || syncErr
-                ? 'bg-[#DC2626] text-white'
-                : openConflicts > 0
-                ? 'bg-amber-500 text-white'
-                : syncing
-                ? 'bg-blue-500 text-white'
-                : realtimeLive
-                ? 'bg-[#16A34A]/30 text-emerald-100'
-                : 'bg-white/15 text-slate-100'
-            }`}
-          >
-            {syncErr || !browserOnline
-              ? 'Sync Offline / Error'
-              : openConflicts > 0
-              ? `${openConflicts} Conflict(s)`
-              : syncing
-              ? 'Syncing...'
-              : pendingShopCount > 0
-              ? `${pendingShopCount} Shop Pending`
-              : realtimeLive
-              ? 'Synced (Realtime Live)'
-              : 'All Changes Synced'}
-          </span>
-          <button
-            type="button"
-            onClick={() => router.push('/pos')}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-3 py-1.5 font-bold"
-          >
-            <ShoppingCart className="h-3.5 w-3.5" /> Web POS
-          </button>
-          <button
-            type="button"
-            onClick={() => void fetchAll()}
-            className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-3 py-1.5 font-semibold"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} /> Refresh
-          </button>
+  if (unauthorized || !profile) {
+    return (
+      <div className="min-h-screen bg-[#172554] flex items-center justify-center p-4">
+        <div className="max-w-md rounded-2xl bg-white p-7 text-center shadow-2xl border-t-4 border-[#DC2626] space-y-3">
+          <ShieldAlert className="mx-auto h-10 w-10 text-[#DC2626]" />
+          <h1 className="text-lg font-extrabold text-[#172554]">Unauthorized Access</h1>
+          <p className="text-xs text-slate-600">
+            Your Supabase account does not have an active Frency World role authorization in <code>admin_profiles</code>.
+          </p>
           <button
             type="button"
             onClick={async () => {
               await supabase.auth.signOut();
               router.push('/login');
             }}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#DB2777] px-3 py-1.5 font-bold"
+            className="rounded-xl bg-[#DB2777] px-5 py-2.5 text-xs font-bold text-white"
           >
-            <LogOut className="h-3.5 w-3.5" /> Sign Out
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const navItems: Array<{ id: AdminTab | 'POS_ROUTE'; label: string; labelSi: string; icon: React.ReactNode; visible: boolean }> = [
+    { id: 'OVERVIEW', label: 'Admin Dashboard', labelSi: 'පරිපාලක පුවරුව', icon: <LayoutDashboard className="h-4 w-4" />, visible: profile.role === 'SUPER_ADMIN' || hasWebPerm(profile, 'reports.view') },
+    { id: 'OPERATIONS', label: 'Operations & Sync', labelSi: 'මෙහෙයුම් සහ සමමුහුර්ත', icon: <Activity className="h-4 w-4" />, visible: profile.role === 'SUPER_ADMIN' || profile.role === 'SUPERVISOR' || hasWebPerm(profile, 'backup.manage') || hasWebPerm(profile, 'audit.view') },
+    { id: 'POS_ROUTE', label: 'Cashier POS', labelSi: 'මුදල් අයකැමි POS', icon: <ShoppingCart className="h-4 w-4" />, visible: hasWebPerm(profile, 'pos.sell') },
+    { id: 'SALES', label: 'Sales & Invoices', labelSi: 'විකිණුම් සහ ඉන්වොයිසි', icon: <History className="h-4 w-4" />, visible: hasWebPerm(profile, 'pos.history.view') },
+    { id: 'INVENTORY', label: 'Inventory & Labels', labelSi: 'තොග සහ ලේබල්', icon: <Boxes className="h-4 w-4" />, visible: hasWebPerm(profile, 'inventory.view') },
+    { id: 'CATEGORIES', label: 'Categories', labelSi: 'ප්‍රවර්ග', icon: <FolderTree className="h-4 w-4" />, visible: hasWebPerm(profile, 'inventory.manage') },
+    { id: 'STOCK_COUNTS', label: 'Stock Counting', labelSi: 'තොග ගණන් කිරීම', icon: <ClipboardCheck className="h-4 w-4" />, visible: hasWebPerm(profile, 'inventory.stock_count') },
+    { id: 'SERVICES', label: 'Printing Services', labelSi: 'මුද්‍රණ සේවා', icon: <PackageCheck className="h-4 w-4" />, visible: hasWebPerm(profile, 'services.manage') },
+    { id: 'CUSTOMERS_CREDIT', label: 'Customers & Credit', labelSi: 'පාරිභෝගික සහ ණය', icon: <Users className="h-4 w-4" />, visible: hasWebPerm(profile, 'customers.manage') },
+    { id: 'SUPPLIERS', label: 'Suppliers', labelSi: 'සැපයුම්කරුවන්', icon: <Truck className="h-4 w-4" />, visible: hasWebPerm(profile, 'suppliers.manage') },
+    { id: 'EXPENSES', label: 'Cash & Expenses', labelSi: 'මුදල් ලාච්චු සහ වියදම්', icon: <Wallet className="h-4 w-4" />, visible: hasWebPerm(profile, 'cash.shift') || hasWebPerm(profile, 'cash.expenses') },
+    { id: 'REPORTS', label: 'Reports & Export', labelSi: 'වාර්තා සහ විශ්ලේෂණ', icon: <BarChart3 className="h-4 w-4" />, visible: hasWebPerm(profile, 'reports.view') },
+    { id: 'PRINTER_SETTINGS', label: 'Hardware & Printers', labelSi: 'මුද්‍රණ යන්ත්‍ර සැකසුම්', icon: <Printer className="h-4 w-4" />, visible: hasWebPerm(profile, 'settings.manage') || profile.role === 'SUPERVISOR' },
+    { id: 'STAFF', label: 'Staff & Permissions', labelSi: 'කාර්ය මණ්ඩල අවසර', icon: <Wrench className="h-4 w-4" />, visible: hasWebPerm(profile, 'users.manage') },
+    { id: 'SETTINGS', label: 'Business & Sync', labelSi: 'ව්‍යාපාර සහ සමමුහුර්ත', icon: <Settings className="h-4 w-4" />, visible: hasWebPerm(profile, 'settings.manage') },
+  ];
+  const visibleNav = navItems.filter((n) => n.visible);
+  const fallbackTab = visibleNav.find((n) => n.id !== 'POS_ROUTE')?.id as AdminTab | undefined;
+  const activeTab: AdminTab = visibleNav.some((n) => n.id === tab) ? tab : fallbackTab || 'SALES';
+
+  const primaryDevice = devices[0];
+  const lastSeenMs = primaryDevice?.last_seen_at ? new Date(primaryDevice.last_seen_at).getTime() : 0;
+  const shopPcOnline = Boolean(primaryDevice?.is_online && Date.now() - lastSeenMs < 3 * 60 * 1000);
+  const openConflicts = conflicts.filter((c) => c.resolution_status === 'OPEN').length + Number(primaryDevice?.conflict_count || 0);
+  const pendingShopCount = Number(primaryDevice?.pending_sync_count || 0);
+  const canSeeConfidentialProfit = profile.role === 'SUPER_ADMIN' || hasWebPerm(profile, 'reports.view');
+
+  return (
+    <div className="flex h-screen flex-col bg-[#F8FAFC] overflow-hidden">
+      {/* Unified Desktop Top Bar */}
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-[#172554] px-3 sm:px-4 text-white">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            className="lg:hidden rounded-lg bg-white/10 p-2 min-h-[40px] min-w-[40px] flex items-center justify-center"
+            aria-label="Toggle navigation"
+          >
+            {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          </button>
+          {settings?.logo_data_url ? (
+            <img src={settings.logo_data_url} alt={settings.business_name} className="h-8 w-8 rounded-lg object-contain bg-white p-0.5 shrink-0" />
+          ) : (
+            <div className="h-8 w-8 rounded-lg bg-[#172554] text-white text-xs font-extrabold flex items-center justify-center border border-white/20 border-b-4 border-b-[#DB2777] shadow-sm select-none shrink-0">
+              FW
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="text-sm font-bold leading-tight truncate">{settings?.business_name || 'Frency World'}</div>
+            <div className="text-[11px] text-slate-300 truncate">
+              {profile.full_name} ({profile.role.replace('_', ' ')}) · {settings?.counter_number || 'Counter 1'}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs">
+          <span className="hidden xl:inline text-slate-200 font-medium">{nowText}</span>
+
+          <span
+            className={`hidden sm:inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-semibold ${
+              shopPcOnline ? 'bg-[#16A34A]/20 text-emerald-200' : 'bg-amber-500/20 text-amber-200'
+            }`}
+          >
+            {shopPcOnline ? <Cloud className="h-3.5 w-3.5" /> : <CloudOff className="h-3.5 w-3.5" />}
+            {shopPcOnline ? t(lang, 'online') : 'Shop Offline'}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => void fetchAll()}
+            title={lastFetchedAt ? `Last synced: ${new Date(lastFetchedAt).toLocaleString()}` : 'Refresh sync'}
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-semibold ${
+              syncErr || !browserOnline
+                ? 'bg-[#DC2626] text-white'
+                : openConflicts > 0
+                ? 'bg-amber-500 text-white'
+                : syncing
+                ? 'bg-blue-500/80 text-white'
+                : pendingShopCount > 0
+                ? 'bg-amber-500/30 text-amber-100'
+                : realtimeLive
+                ? 'bg-[#16A34A]/30 text-emerald-100'
+                : 'bg-white/15 text-slate-100'
+            }`}
+          >
+            <RefreshCw className={`h-3 w-3 ${syncing ? 'animate-spin' : ''}`} />
+            <span className="hidden md:inline">
+              {openConflicts > 0
+                ? `${openConflicts} Conflict(s)`
+                : syncing
+                ? 'Syncing...'
+                : pendingShopCount > 0
+                ? `${pendingShopCount} Pending`
+                : realtimeLive
+                ? 'Synced (Live)'
+                : t(lang, 'synced')}
+            </span>
+          </button>
+
+          <div className="flex rounded-lg bg-white/10 p-0.5">
+            {(['en', 'si'] as const).map((l) => (
+              <button
+                key={l}
+                type="button"
+                onClick={() => setLang(l)}
+                className={`px-2 py-1 rounded-md text-xs font-bold ${lang === l ? 'bg-[#DB2777] text-white' : 'text-slate-200 hover:text-white'}`}
+              >
+                {l === 'en' ? 'EN' : 'සිං'}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={async () => {
+              await supabase.auth.signOut();
+              router.push('/login');
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-[#DB2777] hover:bg-[#be185d] px-2.5 py-1.5 font-semibold"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{t(lang, 'logout')}</span>
           </button>
         </div>
       </header>
 
-      <div
-        className={`px-4 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2 border-b ${
-          shopPcOnline ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'
-        }`}
-      >
-        <div className="flex items-center gap-2">
-          {shopPcOnline ? <Cloud className="h-4 w-4 text-[#16A34A]" /> : <CloudOff className="h-4 w-4 text-[#D97706]" />}
-          <span>
-            {shopPcOnline
-              ? `Shop PC Online (${primaryDevice?.name} · v${primaryDevice?.app_version}) — Bidirectional sync active`
-              : 'Shop PC Offline / Switched Off — Web changes saved safely to cloud and will sync on reconnect'}
-          </span>
-        </div>
-        <span>
-          Last Shop Seen: {primaryDevice?.last_seen_at ? new Date(primaryDevice.last_seen_at).toLocaleString() : 'Never'} ·
-          Last Cloud Sync: {lastFetchedAt ? new Date(lastFetchedAt).toLocaleTimeString() : '-'}
-        </span>
-      </div>
-
-      {/* Responsive Desktop Tabs + Mobile Drawer */}
-      <nav className={`${mobileMenuOpen ? 'flex' : 'hidden lg:flex'} flex-wrap bg-white border-b border-slate-200 px-3 py-2 gap-1.5 text-xs font-bold`}>
-        {NAV_TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => {
-              setTab(t.id);
-              setMobileMenuOpen(false);
-            }}
-            className={`shrink-0 rounded-lg px-3 py-2 ${tab === t.id ? 'bg-[#172554] text-white' : 'text-slate-600 hover:bg-slate-100'}`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </nav>
-
-      <main className="flex-1 p-4 max-w-7xl w-full mx-auto space-y-4">
-        {statusMsg && (
-          <div className="rounded-lg bg-blue-50 border border-blue-200 p-3 text-xs font-semibold text-[#172554] flex justify-between">
-            <span>{statusMsg}</span>
-            <button type="button" onClick={() => setStatusMsg('')} className="font-bold">Dismiss</button>
+      <div className="flex flex-1 overflow-hidden relative">
+        {/* Desktop Sidebar & Mobile Drawer matching Desktop AppShell */}
+        <aside
+          className={`${
+            mobileMenuOpen ? 'fixed inset-y-14 left-0 z-40 flex' : 'hidden lg:flex'
+          } w-56 shrink-0 border-r border-slate-200 bg-white overflow-y-auto p-2.5 flex-col gap-1 shadow-lg lg:shadow-none`}
+        >
+          {visibleNav.map((item) => {
+            const active = item.id === activeTab;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  if (item.id === 'POS_ROUTE') {
+                    router.push('/pos');
+                  } else {
+                    setTab(item.id);
+                  }
+                }}
+                className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold transition-colors min-h-[40px] ${
+                  active ? 'bg-[#172554] text-white shadow-sm' : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className={active ? 'text-[#DB2777]' : 'text-slate-500'}>{item.icon}</span>
+                <span className="truncate">{lang === 'si' ? item.labelSi : item.label}</span>
+              </button>
+            );
+          })}
+          <div className="mt-auto pt-4 px-2 text-[11px] text-slate-400 border-t border-slate-100 flex items-center gap-1">
+            <HardDriveDownload className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Harsh Apex Digital Solutions</span>
           </div>
-        )}
+        </aside>
 
-        {tab === 'OVERVIEW' && (
-          <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="rounded-xl bg-white p-4 border border-slate-200 border-l-4 border-l-[#172554]">
-                <div className="text-[11px] font-bold uppercase text-slate-500 flex justify-between">
-                  Today / Last 3 Months Sales <TrendingUp className="h-4 w-4 text-[#172554]" />
-                </div>
-                <div className="mt-1 text-2xl font-extrabold">{formatLkr(todayRevenueCents)}</div>
-                <div className="text-xs text-slate-500 mt-1">3-Month Total: {formatLkr(last3MRevenueCents)} ({last3MSales.length} bills)</div>
-              </div>
-              <div className="rounded-xl bg-white p-4 border border-slate-200 border-l-4 border-l-[#16A34A]">
-                <div className="text-[11px] font-bold uppercase text-slate-500">3-Month Gross / Net Profit</div>
-                <div className="mt-1 text-2xl font-extrabold text-[#16A34A]">{formatLkr(totalProfitCents)}</div>
-                <div className="text-xs text-slate-500 mt-1">Net after expenses: {formatLkr(totalProfitCents - totalExpensesCents)}</div>
-              </div>
-              <div className="rounded-xl bg-white p-4 border border-slate-200 border-l-4 border-l-[#DB2777]">
-                <div className="text-[11px] font-bold uppercase text-slate-500 flex justify-between">
-                  Stock Value &amp; Credit Due <Boxes className="h-4 w-4 text-[#DB2777]" />
-                </div>
-                <div className="mt-1 text-2xl font-extrabold">{formatLkr(stockValueCents)}</div>
-                <div className="text-xs text-slate-500 mt-1">Credit Outstanding: {formatLkr(totalOutstandingCreditCents)}</div>
-              </div>
-              <div className="rounded-xl bg-white p-4 border border-slate-200 border-l-4 border-l-[#D97706]">
-                <div className="text-[11px] font-bold uppercase text-slate-500 flex justify-between">
-                  Low Stock &amp; Conflicts <AlertTriangle className="h-4 w-4 text-[#D97706]" />
-                </div>
-                <div className="mt-1 text-2xl font-extrabold text-[#D97706]">{lowStock.length}</div>
-                <div className="text-xs text-slate-500 mt-1">{products.length} products · {openConflicts} sync conflicts</div>
-              </div>
+        {/* Main Workspace */}
+        <main className="flex-1 overflow-y-auto p-4 space-y-4">
+          <div
+            className={`rounded-xl px-3.5 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2 border ${
+              shopPcOnline ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {shopPcOnline ? <Cloud className="h-4 w-4 text-[#16A34A]" /> : <CloudOff className="h-4 w-4 text-[#D97706]" />}
+              <span>
+                {shopPcOnline
+                  ? `Shop PC Online (${primaryDevice?.name} · v${primaryDevice?.app_version}) — Live bidirectional sync active`
+                  : 'Shop PC Offline / Switched Off — Web edits saved safely in Supabase and sync back on reconnect'}
+              </span>
             </div>
+            <span className="text-[11px]">
+              Last Shop Seen: {primaryDevice?.last_seen_at ? new Date(primaryDevice.last_seen_at).toLocaleString() : 'Never'}
+            </span>
+          </div>
 
-            {chartData.length > 0 && (
-              <div className="rounded-xl bg-white p-4 border border-slate-200">
-                <h2 className="text-sm font-bold text-[#172554] mb-3">Last 3 Months Sales &amp; Gross Profit</h2>
-                <div className="h-56 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={chartData}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="month" />
-                      <YAxis />
-                      <Tooltip />
-                      <Bar dataKey="Sales" fill="#172554" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="Profit" fill="#16A34A" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            )}
-
-            <div className="rounded-xl bg-white p-4 border border-slate-200">
-              <h2 className="text-sm font-bold text-[#172554] mb-2">Shop Terminal, Software Updates &amp; Quick ERP Actions</h2>
-              {primaryDevice ? (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                  <div><span className="text-slate-500">Installed Version</span><div className="font-bold">v{primaryDevice.app_version}</div></div>
-                  <div><span className="text-slate-500">Latest Version</span><div className="font-bold">{primaryDevice.latest_version ? `v${primaryDevice.latest_version}` : `v${primaryDevice.app_version}`}</div></div>
-                  <div><span className="text-slate-500">Update Status</span><div className="font-bold">{primaryDevice.update_available ? `${primaryDevice.download_status} / ${primaryDevice.install_status}` : 'UP TO DATE'}</div></div>
-                  <div><span className="text-slate-500">Last Backup</span><div className="font-bold">{primaryDevice.last_backup_at ? new Date(primaryDevice.last_backup_at).toLocaleString() : 'None synced'}</div></div>
-                </div>
-              ) : (
-                <p className="text-xs text-slate-400">Waiting for first shop terminal heartbeat.</p>
-              )}
+          {statusMsg && (
+            <div className="rounded-lg bg-blue-50 border border-blue-200 p-3 text-xs font-semibold text-[#172554] flex justify-between items-center">
+              <span>{statusMsg}</span>
+              <button type="button" onClick={() => setStatusMsg('')} className="font-bold">Dismiss</button>
             </div>
-          </>
-        )}
+          )}
 
-        {(tab === 'INVENTORY' || tab === 'CATEGORIES' || tab === 'STOCK_COUNTS' || tab === 'SALES') && (
-          <ErpModulesPartA
-            section={tab}
-            supabase={supabase}
-            products={products}
-            categories={categories}
-            suppliers={suppliers}
-            sales={sales}
-            movements={movements}
-            stockCounts={stockCounts}
-            returnsList={returnsList}
-            shopOnline={shopPcOnline}
-            onRefresh={fetchAll}
-            onOpenSaleDoc={(s) => setDocSale(s)}
-            onStatus={setStatusMsg}
-          />
-        )}
+          {activeTab === 'OVERVIEW' && (
+            <WebOverview
+              lang={lang}
+              sales={sales}
+              products={products}
+              customers={customers}
+              expenses={expenses}
+              devices={devices}
+              openConflicts={openConflicts}
+              pendingShopCount={pendingShopCount}
+              shopPcOnline={shopPcOnline}
+              canSeeConfidentialProfit={canSeeConfidentialProfit}
+              onNavigate={(nextTab) => setTab(nextTab as AdminTab)}
+              onOpenPos={() => router.push('/pos')}
+              onOpenSaleDoc={(s) => setDocSale(s)}
+            />
+          )}
 
-        {(tab === 'CUSTOMERS_CREDIT' || tab === 'SUPPLIERS' || tab === 'EXPENSES' || tab === 'REPORTS' || tab === 'STAFF' || tab === 'SETTINGS' || tab === 'OPERATIONS') && (
-          <ErpModulesPartB
-            section={tab}
-            supabase={supabase}
-            customers={customers}
-            creditPayments={creditPayments}
-            suppliers={suppliers}
-            expenses={expenses}
-            sales={sales}
-            products={products}
-            categories={categories}
-            movements={movements}
-            returnsList={returnsList}
-            staff={staff}
-            settings={settings}
-            devices={devices}
-            printJobs={printJobs}
-            backups={backups}
-            conflicts={conflicts}
-            audits={audits}
-            onRefresh={fetchAll}
-            onOpenPaymentDoc={(p) => setDocPay(p)}
-            onStatus={setStatusMsg}
-          />
-        )}
-      </main>
+          {(activeTab === 'INVENTORY' || activeTab === 'CATEGORIES' || activeTab === 'STOCK_COUNTS' || activeTab === 'SALES') && (
+            <ErpModulesPartA
+              section={activeTab}
+              supabase={supabase}
+              products={products}
+              categories={categories}
+              suppliers={suppliers}
+              sales={sales}
+              movements={movements}
+              stockCounts={stockCounts}
+              returnsList={returnsList}
+              shopOnline={shopPcOnline}
+              businessName={settings?.business_name || 'Frency World'}
+              canManageProducts={hasWebPerm(profile, 'inventory.manage')}
+              canAdjustStock={hasWebPerm(profile, 'inventory.adjust')}
+              canPrintLabels={hasWebPerm(profile, 'inventory.labels')}
+              canProcessReturn={hasWebPerm(profile, 'pos.return.process')}
+              onRefresh={fetchAll}
+              onOpenSaleDoc={(s) => setDocSale(s)}
+              onStatus={setStatusMsg}
+            />
+          )}
+
+          {(activeTab === 'CUSTOMERS_CREDIT' ||
+            activeTab === 'SUPPLIERS' ||
+            activeTab === 'EXPENSES' ||
+            activeTab === 'REPORTS' ||
+            activeTab === 'STAFF' ||
+            activeTab === 'SETTINGS' ||
+            activeTab === 'OPERATIONS') && (
+            <ErpModulesPartB
+              section={activeTab}
+              supabase={supabase}
+              customers={customers}
+              creditPayments={creditPayments}
+              suppliers={suppliers}
+              expenses={expenses}
+              cashShifts={cashShifts}
+              cashMovements={cashMovements}
+              hideConfidentialProfit={!canSeeConfidentialProfit}
+              currentUserLabel={profile.full_name || profile.email}
+              sales={sales}
+              products={products}
+              categories={categories}
+              movements={movements}
+              returnsList={returnsList}
+              staff={staff}
+              settings={settings}
+              devices={devices}
+              printJobs={printJobs}
+              backups={backups}
+              conflicts={conflicts}
+              audits={audits}
+              onRefresh={fetchAll}
+              onOpenPaymentDoc={(p) => setDocPay(p)}
+              onStatus={setStatusMsg}
+            />
+          )}
+
+          {activeTab === 'SERVICES' && (
+            <ServicesModule
+              supabase={supabase}
+              services={services}
+              products={products}
+              canManage={hasWebPerm(profile, 'services.manage')}
+              onRefresh={fetchAll}
+              onStatus={setStatusMsg}
+            />
+          )}
+
+          {activeTab === 'PRINTER_SETTINGS' && (
+            <PrinterSettingsModule
+              supabase={supabase}
+              settings={settings}
+              onRefresh={fetchAll}
+              onStatus={setStatusMsg}
+            />
+          )}
+        </main>
+      </div>
 
       {(docSale || docPay) && (
         <DocumentModal

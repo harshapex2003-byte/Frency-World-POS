@@ -28,6 +28,7 @@ Execute the SQL files in `supabase/migrations/` in exact numeric order via the S
 4. `004_v8_updates_monitoring.sql` — Device update status telemetry columns on `shop_devices`
 5. `005_v9_full_erp_bidirectional.sql` — Bidirectional tables (`suppliers_sync`, `stock_movements_sync`, `stock_counts_sync`, `returns_sync`, `remote_print_jobs`, `sync_conflicts_sync`), granular permission RLS, and idempotent V9 atomic RPCs (`apply_desktop_stock_movement`, `complete_web_sale_v9`, `record_web_customer_payment_v9`, `adjust_web_stock_v9`, `process_web_return_v9`, `claim_remote_print_job`)
 6. `006_v10_storage_optimization.sql` — Compressed WebP `thumbnail_hash` & `thumbnail_url` columns on `products_sync`, `product-thumbs` Storage bucket (256 KB max WebP/JPEG/PNG + RLS), and live `get_supabase_storage_stats()` RPC
+7. `007_v11_unified_erp_sync.sql` — Additive `services_sync`, `cash_shifts_sync`, `cash_movements_sync`, extended printer/retention settings columns on `business_settings_sync`, and tightened server-side `private.has_frency_permission(...)` RLS policies
 
 > Never store `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ACCESS_TOKEN`, `VERCEL_TOKEN`, `RELEASE_PUBLISH_TOKEN`, or Windows signing passwords (`CSC_LINK`, `CSC_KEY_PASSWORD`) in repository files or frontend code.
 

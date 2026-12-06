@@ -180,6 +180,16 @@ export class OperationsService {
             logo_data_url: next.logoDataUrl,
             business_stamp_data_url: next.businessStampDataUrl,
             authorized_signature_data_url: next.authorizedSignatureDataUrl,
+            counter_number: next.counterNumber,
+            default_receipt_printer: next.defaultReceiptPrinter,
+            default_a4_printer: next.defaultA4Printer,
+            default_label_printer: next.defaultLabelPrinter,
+            open_cash_drawer_on_cash: next.openCashDrawerOnCash,
+            auto_cut_receipt: next.autoCutReceipt,
+            backup_retention_daily: next.backupRetentionDaily ?? 7,
+            backup_retention_weekly: next.backupRetentionWeekly ?? 4,
+            backup_retention_monthly: next.backupRetentionMonthly ?? 3,
+            storage_warning_threshold_percent: next.storageWarningThresholdPercent ?? 85,
             version: setVer,
             updated_at: next.updatedAt,
           }),
@@ -614,21 +624,72 @@ export class OperationsService {
     if (existing) return existing;
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO cashier_shifts (id, user_id, user_name, counter_number, status, opening_cash_cents, expected_cash_cents, opened_at)
-         VALUES (?, ?, ?, ?, 'OPEN', ?, ?, ?)`
-      )
-      .run(id, actor.id, actor.fullName, counterNumber, openingCashCents, openingCashCents, now);
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO cashier_shifts (id, user_id, user_name, counter_number, status, opening_cash_cents, expected_cash_cents, opened_at, version, updated_at)
+           VALUES (?, ?, ?, ?, 'OPEN', ?, ?, ?, 1, ?)`
+        )
+        .run(id, actor.id, actor.fullName, counterNumber, openingCashCents, openingCashCents, now, now);
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'CASH_SHIFT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          id,
+          JSON.stringify({
+            id,
+            user_id: actor.id,
+            user_name: actor.fullName,
+            counter_number: counterNumber,
+            status: 'OPEN',
+            opening_cash_cents: openingCashCents,
+            expected_cash_cents: openingCashCents,
+            actual_cash_cents: null,
+            variance_cents: null,
+            notes: '',
+            opened_at: now,
+            closed_at: null,
+            version: 1,
+            updated_at: now,
+          }),
+          now
+        );
+    });
     return this.db.prepare('SELECT * FROM cashier_shifts WHERE id = ?').get(id)!;
   }
 
   addCashMovement(actor: UserSummary, shiftId: string, type: 'CASH_IN' | 'CASH_OUT', amountCents: number, reason: string): void {
-    this.db
-      .prepare(
-        'INSERT INTO cash_movements (id, shift_id, type, amount_cents, reason, recorded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      )
-      .run(crypto.randomUUID(), shiftId, type, amountCents, reason, actor.fullName, new Date().toISOString());
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          'INSERT INTO cash_movements (id, shift_id, type, amount_cents, reason, recorded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )
+        .run(id, shiftId, type, amountCents, reason, actor.fullName, now);
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'CASH_MOVEMENT', ?, 'UPSERT', 1, ?, 'PENDING', ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          id,
+          JSON.stringify({
+            id,
+            shift_id: shiftId,
+            type,
+            amount_cents: amountCents,
+            reason,
+            recorded_by: actor.fullName,
+            created_at: now,
+          }),
+          now
+        );
+    });
   }
 
   closeShift(actor: UserSummary, shiftId: string, actualCashCents: number, notes: string): Record<string, unknown> {
@@ -656,11 +717,42 @@ export class OperationsService {
     const variance = actualCashCents - expected;
     const now = new Date().toISOString();
 
-    this.db
-      .prepare(
-        "UPDATE cashier_shifts SET status = 'CLOSED', expected_cash_cents = ?, actual_cash_cents = ?, variance_cents = ?, notes = ?, closed_at = ? WHERE id = ?"
-      )
-      .run(expected, actualCashCents, variance, notes, now, shiftId);
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          "UPDATE cashier_shifts SET status = 'CLOSED', expected_cash_cents = ?, actual_cash_cents = ?, variance_cents = ?, notes = ?, closed_at = ?, version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?"
+        )
+        .run(expected, actualCashCents, variance, notes, now, now, shiftId);
+      const saved = this.db.prepare('SELECT * FROM cashier_shifts WHERE id = ?').get(shiftId)!;
+      const ver = Number(saved.version || 2);
+      this.db
+        .prepare(
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'CASH_SHIFT', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          shiftId,
+          ver,
+          JSON.stringify({
+            id: saved.id,
+            user_id: saved.user_id,
+            user_name: saved.user_name,
+            counter_number: saved.counter_number,
+            status: 'CLOSED',
+            opening_cash_cents: Number(saved.opening_cash_cents || 0),
+            expected_cash_cents: expected,
+            actual_cash_cents: actualCashCents,
+            variance_cents: variance,
+            notes: notes || '',
+            opened_at: saved.opened_at,
+            closed_at: now,
+            version: ver,
+            updated_at: now,
+          }),
+          now
+        );
+    });
 
     return this.db.prepare('SELECT * FROM cashier_shifts WHERE id = ?').get(shiftId)!;
   }

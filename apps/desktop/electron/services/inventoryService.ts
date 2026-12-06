@@ -570,49 +570,79 @@ export class InventoryService {
     const now = new Date().toISOString();
     const id = input.id || crypto.randomUUID();
     const existing = this.db.prepare('SELECT id FROM services WHERE id = ?').get(id);
-    if (existing) {
+    this.db.transaction(() => {
+      if (existing) {
+        this.db
+          .prepare(
+            `UPDATE services SET name = ?, name_si = ?, code = ?, category = ?, pricing_unit = ?,
+              default_price_cents = ?, cost_estimate_cents = ?, material_product_id = ?, material_qty_per_unit = ?,
+              is_active = ?, version = COALESCE(version, 1) + 1, updated_at = ? WHERE id = ?`
+          )
+          .run(
+            input.name,
+            input.nameSi,
+            input.code,
+            input.category,
+            input.pricingUnit,
+            input.defaultPriceCents,
+            input.costEstimateCents,
+            input.materialProductId ?? null,
+            input.materialQtyPerUnit,
+            input.isActive ? 1 : 0,
+            now,
+            id
+          );
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO services (id, name, name_si, code, category, pricing_unit, default_price_cents, cost_estimate_cents, material_product_id, material_qty_per_unit, is_active, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            id,
+            input.name,
+            input.nameSi,
+            input.code,
+            input.category,
+            input.pricingUnit,
+            input.defaultPriceCents,
+            input.costEstimateCents,
+            input.materialProductId ?? null,
+            input.materialQtyPerUnit,
+            input.isActive ? 1 : 0,
+            now,
+            now
+          );
+      }
+      const saved = this.db.prepare('SELECT * FROM services WHERE id = ?').get(id)!;
+      const ver = Number(saved.version || 1);
       this.db
         .prepare(
-          `UPDATE services SET name = ?, name_si = ?, code = ?, category = ?, pricing_unit = ?,
-            default_price_cents = ?, cost_estimate_cents = ?, material_product_id = ?, material_qty_per_unit = ?,
-            is_active = ?, updated_at = ? WHERE id = ?`
+          `INSERT INTO sync_outbox (id, entity_type, entity_id, operation, version, payload_json, status, created_at)
+           VALUES (?, 'SERVICE', ?, 'UPSERT', ?, ?, 'PENDING', ?)`
         )
         .run(
-          input.name,
-          input.nameSi,
-          input.code,
-          input.category,
-          input.pricingUnit,
-          input.defaultPriceCents,
-          input.costEstimateCents,
-          input.materialProductId,
-          input.materialQtyPerUnit,
-          input.isActive ? 1 : 0,
-          now,
-          id
-        );
-    } else {
-      this.db
-        .prepare(
-          `INSERT INTO services (id, name, name_si, code, category, pricing_unit, default_price_cents, cost_estimate_cents, material_product_id, material_qty_per_unit, is_active, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
+          crypto.randomUUID(),
           id,
-          input.name,
-          input.nameSi,
-          input.code,
-          input.category,
-          input.pricingUnit,
-          input.defaultPriceCents,
-          input.costEstimateCents,
-          input.materialProductId,
-          input.materialQtyPerUnit,
-          input.isActive ? 1 : 0,
-          now,
+          ver,
+          JSON.stringify({
+            id,
+            name: saved.name,
+            name_si: saved.name_si || '',
+            code: saved.code,
+            category: saved.category || 'Printing',
+            pricing_unit: saved.pricing_unit,
+            default_price_cents: Number(saved.default_price_cents || 0),
+            cost_estimate_cents: Number(saved.cost_estimate_cents || 0),
+            material_product_id: saved.material_product_id ?? null,
+            material_qty_per_unit: Number(saved.material_qty_per_unit || 0),
+            is_active: Number(saved.is_active) === 1,
+            version: ver,
+            updated_at: now,
+          }),
           now
         );
-    }
+    });
   }
 
   listCategories(includeArchived = false): Category[] {

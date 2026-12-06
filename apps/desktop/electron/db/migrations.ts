@@ -628,6 +628,17 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE backup_records ADD COLUMN compressed INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    version: 6,
+    name: 'v11_services_cash_shifts_sync',
+    sql: `
+      ALTER TABLE services ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE services ADD COLUMN last_synced_version INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE cashier_shifts ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE cashier_shifts ADD COLUMN last_synced_version INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE cashier_shifts ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+    `,
+  },
 ];
 
 export function runMigrations(db: LocalDatabase): void {

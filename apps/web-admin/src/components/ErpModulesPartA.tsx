@@ -3,8 +3,10 @@
 import React, { useMemo, useState } from 'react';
 import { formatLkr, toCents } from '@frency/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { ArrowRightLeft, ClipboardCheck, FileText, FolderTree, PackagePlus, Plus, RotateCcw, Search } from 'lucide-react';
+import { ArrowRightLeft, ClipboardCheck, Download, FileText, FolderTree, PackagePlus, Plus, Printer, RotateCcw, Search } from 'lucide-react';
 import {
+  exportRowsToFile,
+  printBarcodeLabelsHtml,
   type WebCategoryRow,
   type WebProductRow,
   type WebReturnRow,
@@ -25,6 +27,11 @@ interface PartAProps {
   stockCounts: WebStockCountRow[];
   returnsList: WebReturnRow[];
   shopOnline: boolean;
+  businessName?: string;
+  canManageProducts?: boolean;
+  canAdjustStock?: boolean;
+  canPrintLabels?: boolean;
+  canProcessReturn?: boolean;
   onRefresh: () => Promise<void>;
   onOpenSaleDoc: (sale: WebSaleRow) => void;
   onStatus: (msg: string) => void;
@@ -41,6 +48,11 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
   stockCounts,
   returnsList,
   shopOnline,
+  businessName = 'Frency World',
+  canManageProducts = true,
+  canAdjustStock = true,
+  canPrintLabels = true,
+  canProcessReturn = true,
   onRefresh,
   onOpenSaleDoc,
   onStatus,
@@ -426,23 +438,56 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
               Low Stock Only
             </label>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setProdForm({
-                id: '', name: '', name_si: '', sku: `FW-${Date.now().toString().slice(-6)}`,
-                barcode: `200${Math.floor(100000000 + Math.random() * 899999999)}`,
-                category_id: categories[0]?.id || '', supplier_id: '', purchaseStr: '0', retailStr: '0',
-                wholesaleStr: '', stockQty: '0', minStock: '5', unit: 'pcs',
-                thumbnail_hash: '', thumbnail_url: '', thumbnail_preview: '',
-                is_frequently_sold: false, is_active: true, version: 1,
-              });
-              setProdFormOpen(true);
-            }}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#DB2777] px-3 py-2 font-bold text-white"
-          >
-            <Plus className="h-3.5 w-3.5" /> Add Product Online
-          </button>
+          <div className="flex flex-wrap gap-2">
+            {canPrintLabels && (
+              <button
+                type="button"
+                onClick={() => printBarcodeLabelsHtml(visibleProducts.filter((p) => p.is_active), businessName)}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#172554] px-3 py-2 font-bold text-white"
+              >
+                <Printer className="h-3.5 w-3.5" /> Print Labels ({Math.min(60, visibleProducts.filter((p) => p.is_active).length)})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                exportRowsToFile(
+                  'Frency-Inventory',
+                  visibleProducts.map((p) => ({
+                    name: p.name,
+                    sku: p.sku,
+                    barcode: p.barcode || '',
+                    category: p.category_name || '-',
+                    retail_price_cents: p.retail_price_cents,
+                    stock_qty: p.stock_qty,
+                  })),
+                  'csv'
+                )
+              }
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-bold text-slate-700"
+            >
+              <Download className="h-3.5 w-3.5" /> CSV
+            </button>
+            {canManageProducts && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProdForm({
+                    id: '', name: '', name_si: '', sku: `FW-${Date.now().toString().slice(-6)}`,
+                    barcode: `200${Math.floor(100000000 + Math.random() * 899999999)}`,
+                    category_id: categories[0]?.id || '', supplier_id: '', purchaseStr: '0', retailStr: '0',
+                    wholesaleStr: '', stockQty: '0', minStock: '5', unit: 'pcs',
+                    thumbnail_hash: '', thumbnail_url: '', thumbnail_preview: '',
+                    is_frequently_sold: false, is_active: true, version: 1,
+                  });
+                  setProdFormOpen(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#DB2777] px-3 py-2 font-bold text-white"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Product Online
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="rounded-xl bg-white border border-slate-200 overflow-x-auto text-xs">
@@ -476,42 +521,46 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
                     {p.stock_qty} {p.unit_of_measure || 'pcs'}
                   </td>
                   <td className="p-2.5 text-right space-x-1.5 whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProdForm({
-                          id: p.id, name: p.name, name_si: p.name_si || '', sku: p.sku, barcode: p.barcode || '',
-                          category_id: p.category_id || categories.find((c) => c.name === p.category_name)?.id || '',
-                          supplier_id: p.supplier_id || '', purchaseStr: (p.purchase_price_cents / 100).toFixed(2),
-                          retailStr: (p.retail_price_cents / 100).toFixed(2),
-                          wholesaleStr: p.wholesale_price_cents ? (p.wholesale_price_cents / 100).toFixed(2) : '',
-                          stockQty: String(p.stock_qty), minStock: String(p.min_stock_level),
-                          unit: p.unit_of_measure || 'pcs',
-                          thumbnail_hash: p.thumbnail_hash || '',
-                          thumbnail_url: p.thumbnail_url || '',
-                          thumbnail_preview: p.thumbnail_url || '',
-                          is_frequently_sold: Boolean(p.is_frequently_sold),
-                          is_active: p.is_active, version: p.version || 1,
-                        });
-                        setProdFormOpen(true);
-                      }}
-                      className="rounded border px-2 py-1 font-semibold hover:bg-slate-50"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAdjTarget(p);
-                        setAdjType('PURCHASE');
-                        setAdjQty('1');
-                        setAdjCostStr((p.purchase_price_cents / 100).toFixed(2));
-                        setAdjReason('');
-                      }}
-                      className="inline-flex items-center gap-1 rounded bg-[#172554] px-2 py-1 font-bold text-white"
-                    >
-                      <PackagePlus className="h-3 w-3" /> Adjust/Receive
-                    </button>
+                    {canManageProducts && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProdForm({
+                            id: p.id, name: p.name, name_si: p.name_si || '', sku: p.sku, barcode: p.barcode || '',
+                            category_id: p.category_id || categories.find((c) => c.name === p.category_name)?.id || '',
+                            supplier_id: p.supplier_id || '', purchaseStr: (p.purchase_price_cents / 100).toFixed(2),
+                            retailStr: (p.retail_price_cents / 100).toFixed(2),
+                            wholesaleStr: p.wholesale_price_cents ? (p.wholesale_price_cents / 100).toFixed(2) : '',
+                            stockQty: String(p.stock_qty), minStock: String(p.min_stock_level),
+                            unit: p.unit_of_measure || 'pcs',
+                            thumbnail_hash: p.thumbnail_hash || '',
+                            thumbnail_url: p.thumbnail_url || '',
+                            thumbnail_preview: p.thumbnail_url || '',
+                            is_frequently_sold: Boolean(p.is_frequently_sold),
+                            is_active: p.is_active, version: p.version || 1,
+                          });
+                          setProdFormOpen(true);
+                        }}
+                        className="rounded border px-2 py-1 font-semibold hover:bg-slate-50"
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {canAdjustStock && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdjTarget(p);
+                          setAdjType('PURCHASE');
+                          setAdjQty('1');
+                          setAdjCostStr((p.purchase_price_cents / 100).toFixed(2));
+                          setAdjReason('');
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-[#172554] px-2 py-1 font-bold text-white"
+                      >
+                        <PackagePlus className="h-3 w-3" /> Adjust/Receive
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -846,7 +895,7 @@ export const ErpModulesPartA: React.FC<PartAProps> = ({
                 <td className="p-2.5 text-right">{formatLkr(s.paid_amount_cents)}{s.outstanding_cents > 0 && <div className="font-bold text-[#DC2626]">Due: {formatLkr(s.outstanding_cents)}</div>}</td>
                 <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
                   <button type="button" onClick={() => onOpenSaleDoc(s)} className="inline-flex items-center gap-1 rounded bg-[#172554] px-2.5 py-1 font-bold text-white"><FileText className="h-3 w-3" /> Invoice / Print</button>
-                  {s.status !== 'RETURNED' && (
+                  {canProcessReturn && s.status !== 'RETURNED' && (
                     <button
                       type="button"
                       onClick={() => {

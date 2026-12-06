@@ -3,13 +3,18 @@
 import React, { useMemo, useState } from 'react';
 import { formatLkr, toCents, type Role } from '@frency/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { AlertTriangle, CheckCircle2, Download, FileText, HardDrive, MessageCircle, Printer, Shield, Users, Wallet } from 'lucide-react';
+import {
+  AlertTriangle, ArrowDownLeft, ArrowUpRight, CheckCircle2, Download, FileText, HardDrive,
+  Lock, MessageCircle, Printer, Shield, Unlock, Upload, Users, Wallet,
+} from 'lucide-react';
 import {
   WEB_PERMISSIONS,
   exportRowsToFile,
   printHtmlWindow,
   type WebAuditRow,
   type WebBackupRow,
+  type WebCashMovementRow,
+  type WebCashShiftRow,
   type WebCategoryRow,
   type WebConflictRow,
   type WebCustomerPaymentRow,
@@ -33,6 +38,10 @@ interface PartBProps {
   creditPayments: WebCustomerPaymentRow[];
   suppliers: WebSupplierRow[];
   expenses: WebExpenseRow[];
+  cashShifts?: WebCashShiftRow[];
+  cashMovements?: WebCashMovementRow[];
+  hideConfidentialProfit?: boolean;
+  currentUserLabel?: string;
   sales: WebSaleRow[];
   products: WebProductRow[];
   categories: WebCategoryRow[];
@@ -57,6 +66,10 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
   creditPayments,
   suppliers,
   expenses,
+  cashShifts = [],
+  cashMovements = [],
+  hideConfidentialProfit = false,
+  currentUserLabel = 'Web Admin',
   sales,
   products,
   categories,
@@ -86,7 +99,7 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
   // Supplier state
   const [supForm, setSupForm] = useState({ id: '', name: '', phone: '', address: '', email: '', notes: '' });
 
-  // Expense state
+  // Expense & Cash Register state
   const [expForm, setExpForm] = useState({
     category: 'Utilities',
     description: '',
@@ -94,6 +107,11 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
     payment_method: 'CASH',
     expense_date: new Date().toISOString().slice(0, 10),
   });
+  const [openingCash, setOpeningCash] = useState('5000');
+  const [closingCash, setClosingCash] = useState('');
+  const [moveType, setMoveType] = useState<'CASH_IN' | 'CASH_OUT'>('CASH_IN');
+  const [moveAmt, setMoveAmt] = useState('');
+  const [moveReason, setMoveReason] = useState('');
 
   // Reports state
   const [repType, setRepType] = useState('MONTHLY_COMPARISON');
@@ -428,8 +446,159 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
   }
 
   if (section === 'EXPENSES') {
+    const activeShift = cashShifts.find((s) => s.status === 'OPEN') || null;
+    const shiftMoves = activeShift ? cashMovements.filter((m) => m.shift_id === activeShift.id) : [];
+    const shiftIn = shiftMoves.filter((m) => m.type === 'CASH_IN').reduce((a, m) => a + Number(m.amount_cents || 0), 0);
+    const shiftOut = shiftMoves.filter((m) => m.type === 'CASH_OUT').reduce((a, m) => a + Number(m.amount_cents || 0), 0);
+    const shiftStartIso = activeShift ? activeShift.opened_at : '';
+    const cashSalesToday = activeShift
+      ? sales
+          .filter((s) => s.created_at >= shiftStartIso && s.status !== 'VOIDED' && (s.payment_method === 'CASH' || s.payment_method === 'SPLIT'))
+          .reduce((a, s) => a + Number(s.paid_amount_cents || 0), 0)
+      : 0;
+    const estExpectedCash = activeShift ? Number(activeShift.opening_cash_cents) + cashSalesToday + shiftIn - shiftOut : 0;
+
     return (
       <div className="space-y-4 text-xs">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="rounded-xl bg-white border border-slate-200 p-4 space-y-3">
+            <h3 className="text-sm font-extrabold text-[#172554]">Cash Register Shift Control</h3>
+            {!activeShift ? (
+              <div className="space-y-2.5">
+                <p className="text-slate-500">No open shift synced. Open a cashier shift below:</p>
+                <div className="flex gap-2">
+                  <input type="number" value={openingCash} onChange={(e) => setOpeningCash(e.target.value)} placeholder="Opening Cash LKR" className="flex-1 rounded-lg border px-3 py-2 font-bold" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const now = new Date().toISOString();
+                      const openCents = toCents(openingCash || '0');
+                      const { error } = await supabase.from('cash_shifts_sync').insert({
+                        id: `sh-${crypto.randomUUID()}`,
+                        user_id: currentUserLabel,
+                        user_name: currentUserLabel,
+                        counter_number: settings?.counter_number || 'Counter 1',
+                        status: 'OPEN',
+                        opening_cash_cents: openCents,
+                        expected_cash_cents: openCents,
+                        opened_at: now,
+                        updated_at: now,
+                      });
+                      if (error) onStatus(error.message.includes('PGRST205') ? 'Run migration 007 in Supabase SQL Editor first to sync Cash Shifts.' : error.message);
+                      else {
+                        onStatus('Cashier shift opened & syncing to Shop PC.');
+                        await onRefresh();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-4 py-2 font-bold text-white"
+                  >
+                    <Unlock className="h-3.5 w-3.5" /> Open Shift
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 flex justify-between items-center">
+                  <div>
+                    <div className="font-bold text-[#16A34A]">SHIFT OPEN — {activeShift.counter_number} ({activeShift.user_name})</div>
+                    <div className="text-slate-600">Opening: {formatLkr(activeShift.opening_cash_cents)} · Expected: {formatLkr(estExpectedCash)}</div>
+                  </div>
+                  <div className="text-slate-500">{new Date(activeShift.opened_at).toLocaleTimeString()}</div>
+                </div>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => setMoveType('CASH_IN')} className={`flex-1 py-1.5 rounded border font-bold ${moveType === 'CASH_IN' ? 'bg-[#172554] text-white' : 'bg-white'}`}>
+                    <ArrowDownLeft className="h-3.5 w-3.5 inline mr-1" /> Cash In
+                  </button>
+                  <button type="button" onClick={() => setMoveType('CASH_OUT')} className={`flex-1 py-1.5 rounded border font-bold ${moveType === 'CASH_OUT' ? 'bg-[#DB2777] text-white' : 'bg-white'}`}>
+                    <ArrowUpRight className="h-3.5 w-3.5 inline mr-1" /> Cash Out
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <input type="number" placeholder="Amount LKR" value={moveAmt} onChange={(e) => setMoveAmt(e.target.value)} className="rounded border px-2.5 py-1.5" />
+                  <input placeholder="Reason" value={moveReason} onChange={(e) => setMoveReason(e.target.value)} className="rounded border px-2.5 py-1.5" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!moveAmt || !moveReason) return;
+                      const { error } = await supabase.from('cash_movements_sync').insert({
+                        id: `cm-${crypto.randomUUID()}`,
+                        shift_id: activeShift.id,
+                        type: moveType,
+                        amount_cents: toCents(moveAmt),
+                        reason: moveReason.trim(),
+                        recorded_by: currentUserLabel,
+                        created_at: new Date().toISOString(),
+                      });
+                      if (error) onStatus(error.message);
+                      else {
+                        setMoveAmt('');
+                        setMoveReason('');
+                        onStatus(`${moveType} recorded cleanly.`);
+                        await onRefresh();
+                      }
+                    }}
+                    className="rounded bg-slate-800 px-3 py-1.5 font-bold text-white"
+                  >
+                    Save Movement
+                  </button>
+                </div>
+                <div className="flex gap-2 pt-2 border-t border-slate-100">
+                  <input type="number" placeholder="Actual Counted Cash LKR" value={closingCash} onChange={(e) => setClosingCash(e.target.value)} className="flex-1 rounded border px-3 py-2 font-bold" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const actual = toCents(closingCash || '0');
+                      const now = new Date().toISOString();
+                      const { error } = await supabase
+                        .from('cash_shifts_sync')
+                        .update({
+                          status: 'CLOSED',
+                          expected_cash_cents: estExpectedCash,
+                          actual_cash_cents: actual,
+                          variance_cents: actual - estExpectedCash,
+                          closed_at: now,
+                          version: (activeShift.version || 1) + 1,
+                          updated_at: now,
+                        })
+                        .eq('id', activeShift.id);
+                      if (error) onStatus(error.message);
+                      else {
+                        setClosingCash('');
+                        onStatus(`Shift closed. Variance: ${formatLkr(actual - estExpectedCash)}`);
+                        await onRefresh();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#DC2626] px-4 py-2 font-bold text-white"
+                  >
+                    <Lock className="h-3.5 w-3.5" /> Close Shift
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl bg-white border border-slate-200 p-4 overflow-x-auto">
+            <h3 className="text-sm font-extrabold text-[#172554] mb-2">Recent Shift History ({cashShifts.length})</h3>
+            <table className="w-full">
+              <thead className="bg-slate-50 border-b text-left">
+                <tr><th className="p-2">Staff</th><th className="p-2">Status</th><th className="p-2 text-right">Opening</th><th className="p-2 text-right">Variance</th></tr>
+              </thead>
+              <tbody className="divide-y">
+                {cashShifts.slice(0, 8).map((sh) => (
+                  <tr key={sh.id}>
+                    <td className="p-2 font-semibold">{sh.user_name} ({sh.counter_number})</td>
+                    <td className="p-2 font-bold">{sh.status}</td>
+                    <td className="p-2 text-right">{formatLkr(sh.opening_cash_cents)}</td>
+                    <td className={`p-2 text-right font-bold ${(sh.variance_cents ?? 0) < 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
+                      {sh.variance_cents !== null && sh.variance_cents !== undefined ? formatLkr(sh.variance_cents) : '-'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -440,7 +609,7 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
               description: expForm.description.trim(),
               amount_cents: toCents(expForm.amountStr),
               payment_method: expForm.payment_method,
-              recorded_by: 'Web Admin',
+              recorded_by: currentUserLabel,
               expense_date: expForm.expense_date,
               created_at: now,
               updated_at: now,
@@ -480,7 +649,15 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
   }
 
   if (section === 'REPORTS') {
-    const cols = reportData.rows.length > 0 ? Object.keys(reportData.rows[0]!) : [];
+    const rawCols = reportData.rows.length > 0 ? Object.keys(reportData.rows[0]!) : [];
+    const cols = rawCols.filter((c) => !hideConfidentialProfit || !['profit_cents', 'gross_profit_cents', 'cost_value_cents'].includes(c));
+    const safeRows = !hideConfidentialProfit
+      ? reportData.rows
+      : reportData.rows.map((r) => {
+          const copy: Record<string, unknown> = {};
+          for (const c of cols) copy[c] = r[c];
+          return copy;
+        });
     const applyRangePreset = (type: 'TODAY' | 'WEEK' | 'MONTH' | '3M') => {
       const now = new Date();
       const today = now.toISOString().slice(0, 10);
@@ -512,11 +689,11 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
             <input type="date" value={repTo} onChange={(e) => setRepTo(e.target.value)} className="rounded-lg border px-2 py-1.5" />
           </div>
           <div className="flex gap-1.5">
-            <button type="button" onClick={() => exportRowsToFile(`Frency-${repType}`, reportData.rows, 'csv')} className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 font-bold"><Download className="h-3.5 w-3.5" /> CSV</button>
-            <button type="button" onClick={() => exportRowsToFile(`Frency-${repType}`, reportData.rows, 'xlsx')} className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-3 py-1.5 font-bold text-white"><Download className="h-3.5 w-3.5" /> Excel</button>
+            <button type="button" onClick={() => exportRowsToFile(`Frency-${repType}`, safeRows, 'csv')} className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 font-bold"><Download className="h-3.5 w-3.5" /> CSV</button>
+            <button type="button" onClick={() => exportRowsToFile(`Frency-${repType}`, safeRows, 'xlsx')} className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-3 py-1.5 font-bold text-white"><Download className="h-3.5 w-3.5" /> Excel</button>
             <button
               type="button"
-              onClick={() => printHtmlWindow(`<html><head><title>${repType}</title><style>body{font-family:sans-serif;padding:24px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px;text-align:left}</style></head><body><h2>Frency World — ${repType}</h2><p>${repFrom} to ${repTo}</p><table><thead><tr>${cols.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${reportData.rows.map((r) => `<tr>${cols.map((c) => `<td>${c.endsWith('_cents') ? formatLkr(Number(r[c])) : String(r[c] ?? '-')}</td>`).join('')}</tr>`).join('')}</tbody></table></body></html>`)}
+              onClick={() => printHtmlWindow(`<html><head><title>${repType}</title><style>body{font-family:sans-serif;padding:24px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px;text-align:left}</style></head><body><h2>Frency World — ${repType}</h2><p>${repFrom} to ${repTo}</p><table><thead><tr>${cols.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${safeRows.map((r) => `<tr>${cols.map((c) => `<td>${c.endsWith('_cents') ? formatLkr(Number(r[c])) : String(r[c] ?? '-')}</td>`).join('')}</tr>`).join('')}</tbody></table></body></html>`)}
               className="inline-flex items-center gap-1 rounded-lg bg-[#172554] px-3 py-1.5 font-bold text-white"
             >
               <Printer className="h-3.5 w-3.5" /> PDF / Print
@@ -527,9 +704,9 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           <div className="rounded-lg bg-white border p-3"><div className="text-slate-500">Sales ({reportData.summary.bills})</div><div className="text-sm font-extrabold">{formatLkr(reportData.summary.salesCents)}</div></div>
           <div className="rounded-lg bg-white border p-3"><div className="text-slate-500">Discounts</div><div className="text-sm font-extrabold text-[#DB2777]">{formatLkr(reportData.summary.discountsCents)}</div></div>
-          <div className="rounded-lg bg-white border p-3"><div className="text-slate-500">Gross Profit</div><div className="text-sm font-extrabold text-[#16A34A]">{formatLkr(reportData.summary.profitCents)}</div></div>
+          {!hideConfidentialProfit && <div className="rounded-lg bg-white border p-3"><div className="text-slate-500">Gross Profit</div><div className="text-sm font-extrabold text-[#16A34A]">{formatLkr(reportData.summary.profitCents)}</div></div>}
           <div className="rounded-lg bg-white border p-3"><div className="text-slate-500">Expenses</div><div className="text-sm font-extrabold text-[#DC2626]">{formatLkr(reportData.summary.expensesCents)}</div></div>
-          <div className="rounded-lg bg-white border p-3"><div className="text-slate-500">Net Profit</div><div className="text-sm font-extrabold text-[#172554]">{formatLkr(reportData.summary.profitCents - reportData.summary.expensesCents)}</div></div>
+          {!hideConfidentialProfit && <div className="rounded-lg bg-white border p-3"><div className="text-slate-500">Net Profit</div><div className="text-sm font-extrabold text-[#172554]">{formatLkr(reportData.summary.profitCents - reportData.summary.expensesCents)}</div></div>}
           <div className="rounded-lg bg-white border p-3"><div className="text-slate-500">Credit Collected</div><div className="text-sm font-extrabold text-[#16A34A]">{formatLkr(reportData.summary.creditCollectedCents)}</div></div>
         </div>
 
@@ -539,7 +716,7 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
               <tr>{cols.map((c) => <th key={c} className="p-2.5">{c.replace(/_cents$/, '').replace(/_/g, ' ').toUpperCase()}</th>)}</tr>
             </thead>
             <tbody className="divide-y">
-              {reportData.rows.map((r, i) => (
+              {safeRows.map((r, i) => (
                 <tr key={i}>
                   {cols.map((c) => <td key={c} className="p-2.5">{c.endsWith('_cents') ? formatLkr(Number(r[c])) : String(r[c] ?? '-')}</td>)}
                 </tr>
@@ -619,17 +796,36 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
   }
 
   if (section === 'SETTINGS' && effectiveSettings) {
+    const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => setSetDraft({ ...effectiveSettings, logo_data_url: String(reader.result) });
+      reader.readAsDataURL(file);
+    };
+
     return (
       <form
         onSubmit={async (e) => {
           e.preventDefault();
           const now = new Date().toISOString();
-          const { error } = await supabase.from('business_settings_sync').upsert({
+          const payload: Record<string, unknown> = {
             ...effectiveSettings,
             id: 'default',
             version: (effectiveSettings.version || 1) + 1,
             updated_at: now,
-          });
+          };
+          let { error } = await supabase.from('business_settings_sync').upsert(payload);
+          if (error && (error.message.includes('PGRST204') || error.code === 'PGRST204')) {
+            for (const k of [
+              'counter_number', 'default_receipt_printer', 'default_a4_printer', 'default_label_printer',
+              'open_cash_drawer_on_cash', 'auto_cut_receipt', 'backup_retention_daily', 'backup_retention_weekly',
+              'backup_retention_monthly', 'storage_warning_threshold_percent',
+            ]) {
+              delete payload[k];
+            }
+            ({ error } = await supabase.from('business_settings_sync').upsert(payload));
+          }
           if (error) onStatus(error.message);
           else {
             setSetDraft(null);
@@ -639,13 +835,27 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
         }}
         className="rounded-xl bg-white border border-slate-200 p-5 space-y-4 text-xs max-w-4xl"
       >
-        <h3 className="text-sm font-extrabold text-[#172554]">Remote Business Settings &amp; Document Templates</h3>
+        <h3 className="text-sm font-extrabold text-[#172554]">Remote Business Settings, Branding &amp; Document Templates</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div><label className="font-semibold">Business Name</label><input value={effectiveSettings.business_name} onChange={(e) => setSetDraft({ ...effectiveSettings, business_name: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
-          <div><label className="font-semibold">Phone</label><input value={effectiveSettings.phone} onChange={(e) => setSetDraft({ ...effectiveSettings, phone: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
+          <div><label className="font-semibold">Business Category</label><input value={effectiveSettings.business_category} onChange={(e) => setSetDraft({ ...effectiveSettings, business_category: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
           <div className="sm:col-span-2"><label className="font-semibold">Address</label><input value={effectiveSettings.address} onChange={(e) => setSetDraft({ ...effectiveSettings, address: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
+          <div><label className="font-semibold">Phone</label><input value={effectiveSettings.phone} onChange={(e) => setSetDraft({ ...effectiveSettings, phone: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
           <div><label className="font-semibold">WhatsApp</label><input value={effectiveSettings.whatsapp} onChange={(e) => setSetDraft({ ...effectiveSettings, whatsapp: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
+          <div>
+            <label className="font-semibold">Shop Logo Upload</label>
+            <label className="mt-1 flex items-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-2 cursor-pointer hover:bg-slate-50">
+              <Upload className="h-4 w-4 text-[#DB2777]" />
+              <span>{effectiveSettings.logo_data_url ? 'Logo Uploaded (Replace)' : 'Upload Shop Logo (PNG/JPG)'}</span>
+              <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+            </label>
+          </div>
+          <div><label className="font-semibold">Counter Number</label><input value={effectiveSettings.counter_number || 'Counter 1'} onChange={(e) => setSetDraft({ ...effectiveSettings, counter_number: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
           <div><label className="font-semibold">Cashier Max Discount (%)</label><input type="number" value={effectiveSettings.cashier_max_discount_percent} onChange={(e) => setSetDraft({ ...effectiveSettings, cashier_max_discount_percent: Number(e.target.value) })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
+          <div className="grid grid-cols-2 gap-2">
+            <div><label className="font-semibold">Receipt Prefix</label><input value={effectiveSettings.receipt_prefix || 'FW'} onChange={(e) => setSetDraft({ ...effectiveSettings, receipt_prefix: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
+            <div><label className="font-semibold">Invoice Prefix</label><input value={effectiveSettings.invoice_prefix || 'INV'} onChange={(e) => setSetDraft({ ...effectiveSettings, invoice_prefix: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
+          </div>
           <div>
             <label className="font-semibold">Default Receipt Paper</label>
             <select value={effectiveSettings.default_paper_size || '80mm'} onChange={(e) => setSetDraft({ ...effectiveSettings, default_paper_size: e.target.value as '58mm' | '80mm' })} className="w-full rounded-lg border px-2.5 py-2 mt-1">
@@ -656,6 +866,12 @@ export const ErpModulesPartB: React.FC<PartBProps> = ({
           <div><label className="font-semibold">Receipt Footer</label><input value={effectiveSettings.receipt_footer_message || ''} onChange={(e) => setSetDraft({ ...effectiveSettings, receipt_footer_message: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
           <div className="sm:col-span-2"><label className="font-semibold">Return Policy</label><input value={effectiveSettings.return_policy_text || ''} onChange={(e) => setSetDraft({ ...effectiveSettings, return_policy_text: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
           <div className="sm:col-span-2"><label className="font-semibold">Invoice Terms</label><input value={effectiveSettings.invoice_terms_text || ''} onChange={(e) => setSetDraft({ ...effectiveSettings, invoice_terms_text: e.target.value })} className="w-full rounded-lg border px-2.5 py-2 mt-1" /></div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+          <div><label className="font-semibold">Daily Backups Kept</label><input type="number" min={1} value={effectiveSettings.backup_retention_daily ?? 7} onChange={(e) => setSetDraft({ ...effectiveSettings, backup_retention_daily: Number(e.target.value || 7) })} className="w-full rounded-lg border px-2.5 py-1.5 mt-1" /></div>
+          <div><label className="font-semibold">Weekly Backups Kept</label><input type="number" min={1} value={effectiveSettings.backup_retention_weekly ?? 4} onChange={(e) => setSetDraft({ ...effectiveSettings, backup_retention_weekly: Number(e.target.value || 4) })} className="w-full rounded-lg border px-2.5 py-1.5 mt-1" /></div>
+          <div><label className="font-semibold">Monthly Backups Kept</label><input type="number" min={1} value={effectiveSettings.backup_retention_monthly ?? 3} onChange={(e) => setSetDraft({ ...effectiveSettings, backup_retention_monthly: Number(e.target.value || 3) })} className="w-full rounded-lg border px-2.5 py-1.5 mt-1" /></div>
+          <div><label className="font-semibold">Storage Alert (%)</label><input type="number" min={50} max={98} value={effectiveSettings.storage_warning_threshold_percent ?? 85} onChange={(e) => setSetDraft({ ...effectiveSettings, storage_warning_threshold_percent: Number(e.target.value || 85) })} className="w-full rounded-lg border px-2.5 py-1.5 mt-1" /></div>
         </div>
         <div className="flex flex-wrap gap-4">
           <label className="inline-flex items-center gap-2 font-semibold"><input type="checkbox" checked={Boolean(effectiveSettings.enable_credit_sales)} onChange={(e) => setSetDraft({ ...effectiveSettings, enable_credit_sales: e.target.checked })} /> Enable Credit Sales</label>

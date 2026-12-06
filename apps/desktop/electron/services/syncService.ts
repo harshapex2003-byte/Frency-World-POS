@@ -127,14 +127,16 @@ export class SyncService {
   }
 
   enqueueInitialBackfill(): void {
-    const done = this.db.prepare("SELECT value FROM sync_metadata WHERE key = 'backfilled_v2'").get();
-    if (done) return;
+    const doneV2 = this.db.prepare("SELECT value FROM sync_metadata WHERE key = 'backfilled_v2'").get();
+    const doneV11 = this.db.prepare("SELECT value FROM sync_metadata WHERE key = 'backfilled_v11_ops'").get();
+    if (doneV2 && doneV11) return;
 
     const now = new Date().toISOString();
     const cfg = this.getCloudConfig();
 
     this.db.transaction(() => {
-      const s = this.db.prepare("SELECT * FROM business_settings WHERE id = 'default'").get();
+      if (!doneV2) {
+        const s = this.db.prepare("SELECT * FROM business_settings WHERE id = 'default'").get();
       if (s) {
         this.queueOutbox('SETTINGS', 'default', {
           id: 'default',
@@ -322,6 +324,60 @@ export class SyncService {
 
       this.saveMeta('backfilled_v1', now);
       this.saveMeta('backfilled_v2', now);
+      }
+
+      if (!doneV11) {
+        for (const srv of this.db.prepare('SELECT * FROM services').all()) {
+          this.queueOutbox('SERVICE', String(srv.id), {
+            id: srv.id,
+            name: srv.name,
+            name_si: srv.name_si || '',
+            code: srv.code,
+            category: srv.category || 'Printing',
+            pricing_unit: srv.pricing_unit,
+            default_price_cents: Number(srv.default_price_cents || 0),
+            cost_estimate_cents: Number(srv.cost_estimate_cents || 0),
+            material_product_id: srv.material_product_id || null,
+            material_qty_per_unit: Number(srv.material_qty_per_unit || 0),
+            is_active: Number(srv.is_active) === 1,
+            version: Number(srv.version || 1),
+            updated_at: String(srv.updated_at),
+          }, now);
+        }
+
+        for (const sh of this.db.prepare('SELECT * FROM cashier_shifts').all()) {
+          this.queueOutbox('CASH_SHIFT', String(sh.id), {
+            id: sh.id,
+            user_id: sh.user_id,
+            user_name: sh.user_name,
+            counter_number: sh.counter_number,
+            status: sh.status,
+            opening_cash_cents: Number(sh.opening_cash_cents || 0),
+            expected_cash_cents: Number(sh.expected_cash_cents || 0),
+            actual_cash_cents: sh.actual_cash_cents !== null ? Number(sh.actual_cash_cents) : null,
+            variance_cents: sh.variance_cents !== null ? Number(sh.variance_cents) : null,
+            notes: sh.notes || '',
+            opened_at: sh.opened_at,
+            closed_at: sh.closed_at || null,
+            version: Number(sh.version || 1),
+            updated_at: String(sh.updated_at || sh.closed_at || sh.opened_at),
+          }, now);
+        }
+
+        for (const cm of this.db.prepare('SELECT * FROM cash_movements').all()) {
+          this.queueOutbox('CASH_MOVEMENT', String(cm.id), {
+            id: cm.id,
+            shift_id: cm.shift_id,
+            type: cm.type,
+            amount_cents: Number(cm.amount_cents || 0),
+            reason: cm.reason || '',
+            recorded_by: cm.recorded_by,
+            created_at: cm.created_at,
+          }, now);
+        }
+
+        this.saveMeta('backfilled_v11_ops', now);
+      }
     });
   }
 
@@ -982,6 +1038,98 @@ export class SyncService {
     return true;
   }
 
+  reconcileRemoteService(r: Record<string, unknown>): boolean {
+    const id = String(r.id);
+    const remoteVer = Number(r.version || 1);
+    const remoteUpdated = String(r.updated_at || new Date().toISOString());
+    const local = this.db.prepare('SELECT * FROM services WHERE id = ?').get(id);
+    if (
+      !local ||
+      (Number(local.version || 1) <= Number(local.last_synced_version || 0) &&
+        new Date(remoteUpdated).getTime() > new Date(String(local.updated_at)).getTime())
+    ) {
+      this.db
+        .prepare(
+          `INSERT INTO services (
+             id, name, name_si, code, category, pricing_unit, default_price_cents,
+             cost_estimate_cents, material_product_id, material_qty_per_unit,
+             is_active, version, last_synced_version, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name, name_si = excluded.name_si, code = excluded.code,
+             category = excluded.category, pricing_unit = excluded.pricing_unit,
+             default_price_cents = excluded.default_price_cents, cost_estimate_cents = excluded.cost_estimate_cents,
+             material_product_id = excluded.material_product_id, material_qty_per_unit = excluded.material_qty_per_unit,
+             is_active = excluded.is_active, version = excluded.version,
+             last_synced_version = excluded.last_synced_version, updated_at = excluded.updated_at`
+        )
+        .run(
+          id, String(r.name), String(r.name_si || ''), String(r.code), String(r.category || 'Printing'),
+          String(r.pricing_unit || 'PAGE'), Number(r.default_price_cents || 0), Number(r.cost_estimate_cents || 0),
+          r.material_product_id ? String(r.material_product_id) : null, Number(r.material_qty_per_unit || 0),
+          r.is_active === false ? 0 : 1, remoteVer, remoteVer, remoteUpdated, remoteUpdated
+        );
+      return true;
+    }
+    return false;
+  }
+
+  reconcileRemoteCashShift(r: Record<string, unknown>): boolean {
+    const id = String(r.id);
+    const remoteVer = Number(r.version || 1);
+    const remoteUpdated = String(r.updated_at || r.closed_at || r.opened_at || new Date().toISOString());
+    const local = this.db.prepare('SELECT * FROM cashier_shifts WHERE id = ?').get(id);
+    const rawUserId = String(r.user_id || '');
+    const userExists = this.db.prepare('SELECT id FROM users WHERE id = ?').get(rawUserId)
+      ? rawUserId
+      : String(this.db.prepare("SELECT id FROM users WHERE role = 'SUPER_ADMIN' ORDER BY created_at ASC LIMIT 1").get()?.id || '');
+    if (!userExists) return false;
+
+    if (
+      !local ||
+      (Number(local.version || 1) <= Number(local.last_synced_version || 0) &&
+        new Date(remoteUpdated).getTime() > new Date(String(local.updated_at || local.closed_at || local.opened_at)).getTime())
+    ) {
+      this.db
+        .prepare(
+          `INSERT INTO cashier_shifts (
+             id, user_id, user_name, counter_number, status, opening_cash_cents,
+             expected_cash_cents, actual_cash_cents, variance_cents, notes,
+             opened_at, closed_at, version, last_synced_version, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             status = excluded.status, expected_cash_cents = excluded.expected_cash_cents,
+             actual_cash_cents = excluded.actual_cash_cents, variance_cents = excluded.variance_cents,
+             notes = excluded.notes, closed_at = excluded.closed_at,
+             version = excluded.version, last_synced_version = excluded.last_synced_version, updated_at = excluded.updated_at`
+        )
+        .run(
+          id, userExists, String(r.user_name || 'Web Admin'), String(r.counter_number || 'Counter 1'),
+          String(r.status || 'OPEN'), Number(r.opening_cash_cents || 0), Number(r.expected_cash_cents || 0),
+          r.actual_cash_cents !== null && r.actual_cash_cents !== undefined ? Number(r.actual_cash_cents) : null,
+          r.variance_cents !== null && r.variance_cents !== undefined ? Number(r.variance_cents) : null,
+          String(r.notes || ''), String(r.opened_at || remoteUpdated), r.closed_at ? String(r.closed_at) : null,
+          remoteVer, remoteVer, remoteUpdated
+        );
+      return true;
+    }
+    return false;
+  }
+
+  reconcileRemoteCashMovement(r: Record<string, unknown>): boolean {
+    const id = String(r.id);
+    if (this.db.prepare('SELECT id FROM cash_movements WHERE id = ?').get(id)) return false;
+    const shiftId = String(r.shift_id || '');
+    if (!this.db.prepare('SELECT id FROM cashier_shifts WHERE id = ?').get(shiftId)) return false;
+    this.db
+      .prepare('INSERT INTO cash_movements (id, shift_id, type, amount_cents, reason, recorded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(
+        id, shiftId, String(r.type || 'CASH_IN'), Number(r.amount_cents || 0),
+        String(r.reason || ''), String(r.recorded_by || 'Web Admin'), String(r.created_at || new Date().toISOString())
+      );
+    return true;
+  }
+
   // =========================================================================
   // Remote Print Queue Worker & Realtime Channel
   // =========================================================================
@@ -1043,6 +1191,9 @@ export class SyncService {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses_sync' }, trigger)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'staff_accounts_sync' }, trigger)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'business_settings_sync' }, trigger)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'services_sync' }, trigger)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_shifts_sync' }, trigger)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_movements_sync' }, trigger)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'remote_print_jobs' }, trigger)
         .subscribe((status) => {
           this.realtimeConnected = status === 'SUBSCRIBED';
@@ -1149,6 +1300,21 @@ export class SyncService {
               tax_label = COALESCE(?, tax_label),
               tax_rate_percent = COALESCE(?, tax_rate_percent),
               tax_reg_number = COALESCE(?, tax_reg_number),
+              invoice_prefix = COALESCE(?, invoice_prefix),
+              receipt_prefix = COALESCE(?, receipt_prefix),
+              logo_data_url = COALESCE(?, logo_data_url),
+              business_stamp_data_url = COALESCE(?, business_stamp_data_url),
+              authorized_signature_data_url = COALESCE(?, authorized_signature_data_url),
+              counter_number = COALESCE(?, counter_number),
+              default_receipt_printer = COALESCE(?, default_receipt_printer),
+              default_a4_printer = COALESCE(?, default_a4_printer),
+              default_label_printer = COALESCE(?, default_label_printer),
+              open_cash_drawer_on_cash = COALESCE(?, open_cash_drawer_on_cash),
+              auto_cut_receipt = COALESCE(?, auto_cut_receipt),
+              backup_retention_daily = COALESCE(?, backup_retention_daily),
+              backup_retention_weekly = COALESCE(?, backup_retention_weekly),
+              backup_retention_monthly = COALESCE(?, backup_retention_monthly),
+              storage_warning_threshold_percent = COALESCE(?, storage_warning_threshold_percent),
               version = ?, last_synced_version = ?, updated_at = ?
              WHERE id = 'default'`
           )
@@ -1173,6 +1339,21 @@ export class SyncService {
             remoteSet.tax_label ?? null,
             remoteSet.tax_rate_percent !== undefined ? Number(remoteSet.tax_rate_percent) : null,
             remoteSet.tax_reg_number ?? null,
+            remoteSet.invoice_prefix ?? null,
+            remoteSet.receipt_prefix ?? null,
+            remoteSet.logo_data_url ?? null,
+            remoteSet.business_stamp_data_url ?? null,
+            remoteSet.authorized_signature_data_url ?? null,
+            remoteSet.counter_number ?? null,
+            remoteSet.default_receipt_printer ?? null,
+            remoteSet.default_a4_printer ?? null,
+            remoteSet.default_label_printer ?? null,
+            remoteSet.open_cash_drawer_on_cash !== undefined ? (remoteSet.open_cash_drawer_on_cash ? 1 : 0) : null,
+            remoteSet.auto_cut_receipt !== undefined ? (remoteSet.auto_cut_receipt ? 1 : 0) : null,
+            remoteSet.backup_retention_daily !== undefined ? Number(remoteSet.backup_retention_daily) : null,
+            remoteSet.backup_retention_weekly !== undefined ? Number(remoteSet.backup_retention_weekly) : null,
+            remoteSet.backup_retention_monthly !== undefined ? Number(remoteSet.backup_retention_monthly) : null,
+            remoteSet.storage_warning_threshold_percent !== undefined ? Number(remoteSet.storage_warning_threshold_percent) : null,
             Number(remoteSet.version ?? 1),
             Number(remoteSet.version ?? 1),
             String(remoteSet.updated_at)
@@ -1183,6 +1364,7 @@ export class SyncService {
 
     await pullIncremental('categories_sync', 'updated_at', (r) => this.reconcileRemoteCategory(r), 'CATEGORY');
     await pullIncremental('suppliers_sync', 'updated_at', (r) => this.reconcileRemoteSupplier(r), 'SUPPLIER');
+    await pullIncremental('services_sync', 'updated_at', (r) => this.reconcileRemoteService(r), 'SERVICE');
     await pullIncremental('products_sync', 'updated_at', (r) => this.reconcileRemoteProduct(r), 'PRODUCT');
     await pullIncremental('customers_sync', 'updated_at', (r) => this.reconcileRemoteCustomer(r), 'CUSTOMER');
     await pullIncremental('sales_sync', 'updated_at', (r) => this.reconcileRemoteSale(r), 'SALE');
@@ -1190,6 +1372,8 @@ export class SyncService {
     await pullIncremental('customer_payments_sync', 'created_at', (r) => this.reconcileRemoteCustomerPayment(r), 'CUSTOMER_PAYMENT');
     await pullIncremental('returns_sync', 'created_at', (r) => this.reconcileRemoteReturn(r), 'RETURN');
     await pullIncremental('expenses_sync', 'created_at', (r) => this.reconcileRemoteExpense(r), 'EXPENSE');
+    await pullIncremental('cash_shifts_sync', 'updated_at', (r) => this.reconcileRemoteCashShift(r), 'CASH_SHIFT');
+    await pullIncremental('cash_movements_sync', 'created_at', (r) => this.reconcileRemoteCashMovement(r), 'CASH_MOVEMENT');
 
     return Array.from(new Set(changed));
   }
@@ -1320,6 +1504,15 @@ export class SyncService {
       case 'SUPPLIER':
         await this.upsertSupabaseTable(url, anonKey, 'suppliers_sync', payload);
         break;
+      case 'SERVICE':
+        await this.upsertOptionalV11Table(url, anonKey, 'services_sync', payload);
+        break;
+      case 'CASH_SHIFT':
+        await this.upsertOptionalV11Table(url, anonKey, 'cash_shifts_sync', payload);
+        break;
+      case 'CASH_MOVEMENT':
+        await this.upsertOptionalV11Table(url, anonKey, 'cash_movements_sync', payload);
+        break;
       case 'STOCK_COUNT':
         await this.upsertSupabaseTable(url, anonKey, 'stock_counts_sync', payload);
         break;
@@ -1335,9 +1528,34 @@ export class SyncService {
       case 'STAFF_ACCOUNT':
         await this.upsertSupabaseTable(url, anonKey, 'staff_accounts_sync', payload);
         break;
-      case 'SETTINGS':
-        await this.upsertSupabaseTable(url, anonKey, 'business_settings_sync', payload);
+      case 'SETTINGS': {
+        try {
+          await this.upsertSupabaseTable(url, anonKey, 'business_settings_sync', payload);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('PGRST204') || msg.includes('400')) {
+            const legacy = { ...payload };
+            for (const k of [
+              'counter_number',
+              'default_receipt_printer',
+              'default_a4_printer',
+              'default_label_printer',
+              'open_cash_drawer_on_cash',
+              'auto_cut_receipt',
+              'backup_retention_daily',
+              'backup_retention_weekly',
+              'backup_retention_monthly',
+              'storage_warning_threshold_percent',
+            ]) {
+              delete legacy[k];
+            }
+            await this.upsertSupabaseTable(url, anonKey, 'business_settings_sync', legacy);
+          } else {
+            throw err;
+          }
+        }
         break;
+      }
       case 'BACKUP_RECORD':
         await this.upsertSupabaseTable(url, anonKey, 'backup_records_sync', payload);
         break;
@@ -1393,6 +1611,8 @@ export class SyncService {
       CATEGORY: 'categories',
       CUSTOMER: 'customers',
       SUPPLIER: 'suppliers',
+      SERVICE: 'services',
+      CASH_SHIFT: 'cashier_shifts',
     };
     const tbl = tableMap[entityType];
     if (!tbl) return;
@@ -1491,6 +1711,22 @@ export class SyncService {
       body: JSON.stringify(body),
     });
     if (!res.ok) throw new Error(`Supabase sync error (${res.status}): ${await res.text()}`);
+  }
+
+  private async upsertOptionalV11Table(url: string, anonKey: string, table: string, body: Record<string, unknown>): Promise<void> {
+    const res = await this.authFetch(`${url}/rest/v1/${table}`, anonKey, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) return;
+    if (res.status === 404) return; // Table awaits migration 007; skip safely without blocking core sync
+    const txt = await res.text();
+    if (txt.includes('PGRST205')) return;
+    throw new Error(`Supabase sync error (${res.status}): ${txt}`);
   }
 
   private async patchSupabaseTable(url: string, anonKey: string, table: string, id: string, body: Record<string, unknown>): Promise<void> {

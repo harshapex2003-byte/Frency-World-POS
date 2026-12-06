@@ -1,9 +1,28 @@
 @import "tailwindcss";
 
+@theme {
+  --color-navy: #172554;
+  --color-magenta: #DB2777;
+  --color-surface: #F8FAFC;
+  --color-success: #16A34A;
+  --color-warning: #D97706;
+  --color-danger: #DC2626;
+  --font-sans: 'Inter', 'Noto Sans Sinhala', system-ui, -apple-system, sans-serif;
+}
+
 @layer base {
-  body {
+  html, body {
     background-color: #F8FAFC;
     color: #0F172A;
-    font-family: 'Inter', 'Noto Sans Sinhala', system-ui, sans-serif;
+    font-family: var(--font-sans);
   }
+
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
+    outline: 2px solid #DB2777;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }

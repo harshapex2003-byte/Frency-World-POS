@@ -1,4 +1,13 @@
-import { formatLkr, type BusinessSettings, type PaymentStatus, type Permission, type SaleRecord } from '@frency/shared';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  formatLkr,
+  hasPermission,
+  type BusinessSettings,
+  type PaymentStatus,
+  type Permission,
+  type Role,
+  type SaleRecord,
+} from '@frency/shared';
 import * as XLSX from 'xlsx';
 
 export const WEB_PERMISSIONS: Permission[] = [
@@ -197,8 +206,70 @@ export interface WebSettingsRow {
   logo_data_url?: string | null;
   business_stamp_data_url?: string | null;
   authorized_signature_data_url?: string | null;
+  counter_number?: string;
+  default_receipt_printer?: string;
+  default_a4_printer?: string;
+  default_label_printer?: string;
+  open_cash_drawer_on_cash?: boolean;
+  auto_cut_receipt?: boolean;
+  backup_retention_daily?: number;
+  backup_retention_weekly?: number;
+  backup_retention_monthly?: number;
+  storage_warning_threshold_percent?: number;
   version?: number;
   updated_at: string;
+}
+
+export interface WebAdminProfileRow {
+  id: string;
+  email: string;
+  full_name: string;
+  role: Role;
+  permissions_json: Permission[];
+  is_active: boolean;
+}
+
+export interface WebServiceRow {
+  id: string;
+  name: string;
+  name_si: string;
+  code: string;
+  category: string;
+  pricing_unit: 'PAGE' | 'SHEET' | 'ITEM' | 'SIZE' | 'CUSTOM';
+  default_price_cents: number;
+  cost_estimate_cents: number;
+  material_product_id?: string | null;
+  material_qty_per_unit?: number;
+  is_active: boolean;
+  version?: number;
+  updated_at: string;
+}
+
+export interface WebCashShiftRow {
+  id: string;
+  user_id: string;
+  user_name: string;
+  counter_number: string;
+  status: 'OPEN' | 'CLOSED';
+  opening_cash_cents: number;
+  expected_cash_cents: number;
+  actual_cash_cents?: number | null;
+  variance_cents?: number | null;
+  notes?: string;
+  opened_at: string;
+  closed_at?: string | null;
+  version?: number;
+  updated_at?: string;
+}
+
+export interface WebCashMovementRow {
+  id: string;
+  shift_id: string;
+  type: 'CASH_IN' | 'CASH_OUT';
+  amount_cents: number;
+  reason: string;
+  recorded_by: string;
+  created_at: string;
 }
 
 export interface WebStockMovementRow {
@@ -418,4 +489,31 @@ export function printHtmlWindow(html: string): void {
     win.focus();
     win.print();
   }, 300);
+}
+
+export function hasWebPerm(profile: WebAdminProfileRow | null, perm: Permission): boolean {
+  if (!profile || !profile.is_active) return false;
+  const effective = Array.isArray(profile.permissions_json) && profile.permissions_json.length > 0
+    ? profile.permissions_json
+    : DEFAULT_ROLE_PERMISSIONS[profile.role] || [];
+  return hasPermission(profile.role, effective, perm);
+}
+
+export function printBarcodeLabelsHtml(products: WebProductRow[], businessName = 'Frency World'): void {
+  const esc = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const cards = products
+    .slice(0, 60)
+    .map(
+      (p) => `
+      <div style="border:1px dashed #64748b;padding:6px;border-radius:4px;text-align:center;page-break-inside:avoid;">
+        <div style="font-size:9px;font-weight:700;color:#172554;">${esc(businessName)}</div>
+        <div style="font-size:11px;font-weight:800;margin:2px 0;">${esc(p.name)}</div>
+        <div style="font-family:monospace;font-size:13px;letter-spacing:2px;font-weight:700;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;padding:2px 0;margin:3px 0;">*${esc(p.barcode || p.sku)}*</div>
+        <div style="font-size:9px;color:#475569;">SKU: ${esc(p.sku)}</div>
+        <div style="font-size:12px;font-weight:900;color:#DB2777;">${esc(formatLkr(Number(p.retail_price_cents)))}</div>
+      </div>`
+    )
+    .join('');
+  printHtmlWindow(`<!doctype html><html><head><title>${esc(businessName)} Barcode Labels</title><style>body{font-family:sans-serif;padding:12px;} .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;}</style></head><body><div class="grid">${cards}</div></body></html>`);
 }

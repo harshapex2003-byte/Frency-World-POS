@@ -37,8 +37,20 @@ export default function AdminLoginPage() {
     setBusy(true);
     try {
       const email = resolveOwnerEmail(identifier);
-      const { error: signErr } = await supabase.auth.signInWithPassword({ email, password });
+      const { data: authData, error: signErr } = await supabase.auth.signInWithPassword({ email, password });
       if (signErr) throw signErr;
+
+      if (authData.user) {
+        const { data: prof } = await supabase
+          .from('admin_profiles')
+          .select('id, role, is_active')
+          .eq('id', authData.user.id)
+          .maybeSingle();
+        if (!prof || !prof.is_active) {
+          await supabase.auth.signOut();
+          throw new Error('Unauthorized account: this account is disabled or lacks Frency World role authorization.');
+        }
+      }
 
       const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       if (aal?.nextLevel === 'aal2' && aal.currentLevel !== 'aal2') {
