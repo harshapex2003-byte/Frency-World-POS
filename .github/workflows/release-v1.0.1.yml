@@ -1,0 +1,75 @@
+name: Publish Windows Installer v1.0.1
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/release-v1.0.1.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared package
+        run: npm run build:shared
+
+      - name: Validate TypeScript and automated tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Verify release version
+        shell: pwsh
+        run: |
+          $pkg = (Get-Content apps/desktop/package.json | ConvertFrom-Json).version
+          if ($pkg -ne "1.0.1") {
+            Write-Error "Expected desktop version 1.0.1 but found $pkg"
+            exit 1
+          }
+
+      - name: Build Windows x64 installer
+        run: npm run package:win
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN || secrets.GITHUB_TOKEN }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem apps/desktop/release/*.exe, apps/desktop/release/*.yml, apps/desktop/release/*.blockmap |
+            ForEach-Object {
+              $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+              "$h  $($_.Name)"
+            } | Out-File -Encoding utf8 apps/desktop/release/SHA256SUMS.txt
+
+      - name: Publish v1.0.1 release artifacts
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ secrets.GITHUB_RELEASE_REPO_FULL || github.repository }}
+          token: ${{ secrets.RELEASE_PUBLISH_TOKEN || secrets.GITHUB_TOKEN }}
+          tag_name: v1.0.1
+          name: Frency World Smart POS v1.0.1
+          generate_release_notes: true
+          prerelease: false
+          files: |
+            apps/desktop/release/Frency-World-Smart-POS-Setup-*-x64.exe
+            apps/desktop/release/*.blockmap
+            apps/desktop/release/latest.yml
+            apps/desktop/release/SHA256SUMS.txt
