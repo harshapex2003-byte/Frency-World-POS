@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - ".github/workflows/release-v1.0.1.yml"
+      - "apps/desktop/electron-builder.yml"
 
 permissions:
   contents: write

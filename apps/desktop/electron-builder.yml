@@ -15,7 +15,7 @@ extraMetadata:
 publish:
   provider: github
   owner: harshapex2003-byte
-  repo: frency-world-pos-releases
+  repo: Frency-World-POS
   releaseType: release
 win:
   target:
