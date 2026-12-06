@@ -8,6 +8,7 @@ directories:
 files:
   - dist/**/*
   - dist-electron/**/*
+  - build/icon.png
   - package.json
 extraMetadata:
   main: dist-electron/main.js

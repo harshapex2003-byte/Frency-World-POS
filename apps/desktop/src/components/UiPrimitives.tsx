@@ -8,6 +8,7 @@ import {
   type SaleRecord,
 } from '@frency/shared';
 import { Download, ExternalLink, Printer, X } from 'lucide-react';
+import frencyLogoImg from '../assets/frency-logo.png';
 import { useApp } from '../context/AppContext';
 
 export const FrencyLogo: React.FC<{ logoUrl?: string | null; size?: 'sm' | 'md' | 'lg' }> = ({
@@ -15,15 +16,12 @@ export const FrencyLogo: React.FC<{ logoUrl?: string | null; size?: 'sm' | 'md' 
   size = 'md',
 }) => {
   const dim = size === 'sm' ? 'h-8 w-8 text-xs' : size === 'lg' ? 'h-14 w-14 text-lg' : 'h-10 w-10 text-sm';
-  if (logoUrl) {
-    return <img src={logoUrl} alt="Frency World" className={`${dim} rounded-lg object-contain bg-white p-0.5`} />;
-  }
   return (
-    <div
-      className={`${dim} rounded-lg bg-[#172554] text-white font-extrabold flex items-center justify-center border-b-4 border-[#DB2777] shadow-sm select-none`}
-    >
-      FW
-    </div>
+    <img
+      src={logoUrl || frencyLogoImg}
+      alt="Frency World"
+      className={`${dim} rounded-lg object-cover bg-black border border-white/15 shadow-sm select-none shrink-0`}
+    />
   );
 };
 

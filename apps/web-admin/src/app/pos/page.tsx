@@ -445,7 +445,11 @@ export default function WebPosPage() {
           <button type="button" onClick={() => router.push('/')} className="rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1.5 inline-flex items-center gap-1 text-xs font-bold" aria-label="Dashboard">
             <ArrowLeft className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Dashboard</span>
           </button>
-          <div className="h-8 w-8 rounded-lg bg-[#172554] text-white text-xs font-extrabold flex items-center justify-center border border-white/20 border-b-4 border-b-[#DB2777]">FW</div>
+          <img
+            src={settings?.logo_data_url || '/frency-logo.png'}
+            alt={settings?.business_name || 'Frency World'}
+            className="h-9 w-9 rounded-lg object-cover bg-black border border-white/15 shadow-sm shrink-0"
+          />
           <div className="min-w-0">
             <h1 className="font-bold text-sm leading-tight truncate">{settings?.business_name || 'Frency World'} · {t(lang, 'posTitle')}</h1>
             <p className="text-[11px] text-slate-300 truncate">{profile.full_name} ({profile.role.replace('_', ' ')}) · {nowText}</p>

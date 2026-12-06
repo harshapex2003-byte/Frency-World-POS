@@ -123,9 +123,11 @@ export default function AdminLoginPage() {
     <div className="min-h-screen bg-[#172554] flex items-center justify-center p-4">
       <div className="w-full max-w-md rounded-2xl bg-white p-7 shadow-2xl border-t-4 border-[#DB2777]">
         <div className="flex items-center gap-3 mb-6">
-          <div className="h-11 w-11 rounded-xl bg-[#172554] text-white font-extrabold flex items-center justify-center border-b-4 border-[#DB2777]">
-            FW
-          </div>
+          <img
+            src="/frency-logo.png"
+            alt="Frency World"
+            className="h-12 w-12 rounded-xl object-cover bg-black border-b-4 border-[#DB2777] shadow-sm shrink-0"
+          />
           <div>
             <h1 className="text-lg font-extrabold text-[#172554]">Frency World Remote Admin</h1>
             <p className="text-xs text-slate-500">24/7 Cloud Dashboard · Secured with 2FA</p>

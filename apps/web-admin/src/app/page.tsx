@@ -336,13 +336,11 @@ export default function RemoteAdminDashboardPage() {
           >
             {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
-          {settings?.logo_data_url ? (
-            <img src={settings.logo_data_url} alt={settings.business_name} className="h-8 w-8 rounded-lg object-contain bg-white p-0.5 shrink-0" />
-          ) : (
-            <div className="h-8 w-8 rounded-lg bg-[#172554] text-white text-xs font-extrabold flex items-center justify-center border border-white/20 border-b-4 border-b-[#DB2777] shadow-sm select-none shrink-0">
-              FW
-            </div>
-          )}
+          <img
+            src={settings?.logo_data_url || '/frency-logo.png'}
+            alt={settings?.business_name || 'Frency World'}
+            className="h-9 w-9 rounded-lg object-cover bg-black border border-white/15 shadow-sm shrink-0"
+          />
           <div className="min-w-0">
             <div className="text-sm font-bold leading-tight truncate">{settings?.business_name || 'Frency World'}</div>
             <div className="text-[11px] text-slate-300 truncate">
