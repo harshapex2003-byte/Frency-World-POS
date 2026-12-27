@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { LockKeyhole, ShieldCheck, UserRound } from 'lucide-react';
 import { AuthScene, GoButton, LineField } from '@/components/AuthScene';
@@ -10,7 +10,7 @@ export default function AdminLoginPage() {
   const router = useRouter();
   const supabase = getSupabaseBrowserClient();
 
-  const [identifier, setIdentifier] = useState('Admin');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [setupMode, setSetupMode] = useState(false);
   const [notice, setNotice] = useState('');
@@ -21,6 +21,11 @@ export default function AdminLoginPage() {
   const [busy, setBusy] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [leaving, setLeaving] = useState(false);
+
+  // Owner setup is needed once, so it lives at /login?setup=1 and stays out of the daily sign-in
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has('setup')) setSetupMode(true);
+  }, []);
 
   const openDashboard = () => {
     setLeaving(true);
@@ -51,7 +56,7 @@ export default function AdminLoginPage() {
       if (signErr) {
         if (signErr.code === 'email_not_confirmed') {
           setUnconfirmed(true);
-          throw new Error('This email is not confirmed yet. Open the link in the confirmation email, or send a new one.');
+          throw new Error('This account is not confirmed yet. Open the link in the confirmation email, or send a new one.');
         }
         throw signErr;
       }
@@ -187,21 +192,9 @@ export default function AdminLoginPage() {
               Send a new confirmation email
             </button>
           )}
-          <LineField icon={UserRound} label="Username or email" required autoComplete="username" autoCapitalize="none" spellCheck={false} value={identifier} onValue={setIdentifier} />
+          <LineField icon={UserRound} label="Username" required autoComplete="username" autoCapitalize="none" spellCheck={false} value={identifier} onValue={setIdentifier} />
           <LineField icon={LockKeyhole} label="Password" type="password" required autoComplete={setupMode ? 'new-password' : 'current-password'} value={password} onValue={setPassword} />
           <GoButton busy={busy}>{setupMode ? 'Create account' : 'Sign in'}</GoButton>
-          <button
-            type="button"
-            className="auth-link justify-self-center"
-            onClick={() => {
-              setSetupMode((value) => !value);
-              setError('');
-              setNotice('');
-              setUnconfirmed(false);
-            }}
-          >
-            {setupMode ? 'Already registered? Sign in' : 'First time? Create the owner account'}
-          </button>
         </form>
       ) : (
         <form onSubmit={handleMfaVerify} className="auth-stack">
