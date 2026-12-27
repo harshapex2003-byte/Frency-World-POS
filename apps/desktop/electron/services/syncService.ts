@@ -40,6 +40,15 @@ interface SyncHooks {
 }
 
 const DEFAULT_DEVICE_ID = 'local';
+const PULL_PAGE_SIZE = 500;
+const PUSH_BATCH_SIZE = 80;
+const MAX_PUSH_BATCHES = 15;
+const REALTIME_RETRY_MS = 30_000;
+/** Append-only tables are re-read this far back: offline sales arrive later than their own created_at. */
+const APPEND_OVERLAP_MS = 5 * 60_000;
+
+/** The cloud cannot be used at all right now, so trying the remaining records would be pointless. */
+class CloudUnavailableError extends Error {}
 
 export class SyncService {
   private timer: NodeJS.Timeout | null = null;
@@ -54,6 +63,10 @@ export class SyncService {
   private hooks: SyncHooks = {};
   private rtClient: SupabaseClient | null = null;
   private rtChannel: RealtimeChannel | null = null;
+  private rtLastAttempt = 0;
+  private syncRequested = false;
+  private refreshing: Promise<void> | null = null;
+  private pullErrors: string[] = [];
 
   constructor(private readonly db: LocalDatabase, private readonly appVersion: string) {}
 
@@ -72,6 +85,10 @@ export class SyncService {
     void this.syncNow();
     this.timer = setInterval(() => {
       void this.syncNow();
+      // Wi-Fi drops, sleep and expired tokens close the channel: open it again instead of staying on polling.
+      if (this.accessToken && !this.realtimeConnected && Date.now() - this.rtLastAttempt > REALTIME_RETRY_MS) {
+        void this.connectRealtime();
+      }
     }, 15_000);
   }
 
@@ -101,6 +118,9 @@ export class SyncService {
     if (!cfg.url || !cfg.anonKey) {
       return { ok: false, error: 'Configure Supabase URL and Publishable/Anon Key in Settings first.' };
     }
+    if (!cfg.enabled) {
+      return { ok: false, error: 'Turn on Cloud Sync and save the settings first, then sign in.' };
+    }
     const clean = identifier.trim();
     const email = clean.toLowerCase() === 'admin' ? 'harshapex2003@gmail.com' : clean;
     try {
@@ -111,8 +131,23 @@ export class SyncService {
       });
       const json = (await res.json()) as Record<string, unknown>;
       if (!res.ok) {
-        return { ok: false, error: String(json.error_description || json.msg || 'Cloud login failed') };
+        const detail = String(json.error_description || json.msg || 'Cloud login failed');
+        if (json.error_code === 'email_not_confirmed' || /email not confirmed/i.test(detail)) {
+          return { ok: false, error: `The email ${email} is not confirmed yet. Open the confirmation link sent to it, then sign in again.` };
+        }
+        return { ok: false, error: detail };
       }
+      // Without an active role every cloud table looks empty and every upload is refused, so stop here and say why.
+      const userId = String((json.user as Record<string, unknown> | undefined)?.id || '');
+      const profRes = await fetch(`${cfg.url}/rest/v1/admin_profiles?id=eq.${encodeURIComponent(userId)}&select=id,is_active`, {
+        headers: { apikey: cfg.anonKey, Authorization: `Bearer ${String(json.access_token || '')}` },
+      });
+      if (!profRes.ok) return { ok: false, error: `Could not check the account role (${profRes.status}). Try again.` };
+      const prof = ((await profRes.json()) as Array<Record<string, unknown>>)[0];
+      if (!prof || prof.is_active === false) {
+        return { ok: false, error: `${email} has no Frency World role, so it cannot sync. Sign in with the owner account.` };
+      }
+      this.lastError = null;
       this.accessToken = String(json.access_token || '');
       this.refreshToken = String(json.refresh_token || '');
       this.saveMeta('cloud_access_token', this.accessToken);
@@ -500,53 +535,29 @@ export class SyncService {
 
   async syncNow(): Promise<SyncStatusSnapshot> {
     const cfg = this.getCloudConfig();
-    if (!cfg.enabled || !cfg.url || !cfg.anonKey || !this.accessToken || this.isSyncing) {
+    if (this.isSyncing) {
+      this.syncRequested = true; // Something changed mid-cycle: run once more as soon as this one ends
+      return this.getStatus();
+    }
+    if (this.stopped || !cfg.enabled || !cfg.url || !cfg.anonKey || !this.accessToken) {
       return this.getStatus();
     }
 
     this.isSyncing = true;
+    this.pullErrors = [];
     this.hooks.onStatusChanged?.(this.getStatus());
 
     try {
+      await this.ensureFreshToken(cfg.url, cfg.anonKey);
       this.enqueueInitialBackfill();
 
       // 1. Pull remote Web Admin / Web POS changes BEFORE pushing metadata
       const changedEntities = await this.pullRemoteChanges(cfg.url, cfg.anonKey);
 
-      // 2. Push pending local outbox items idempotently
-      const nowIso = new Date().toISOString();
-      const pendingRows = this.db
-        .prepare(
-          `SELECT * FROM sync_outbox
-           WHERE status IN ('PENDING', 'FAILED')
-           AND (next_retry_at IS NULL OR next_retry_at <= ?)
-           ORDER BY created_at ASC LIMIT 80`
-        )
-        .all(nowIso);
+      if (changedEntities.length > 0) this.hooks.onDataUpdated?.(changedEntities);
 
-      for (const row of pendingRows) {
-        const outboxId = String(row.id);
-        const entityType = String(row.entity_type);
-        const payload = JSON.parse(String(row.payload_json)) as Record<string, unknown>;
-        try {
-          await this.pushEntity(cfg.url, cfg.anonKey, entityType, payload, row.idempotency_key ? String(row.idempotency_key) : outboxId);
-          this.db
-            .prepare("UPDATE sync_outbox SET status = 'SYNCED', synced_at = ?, last_error = NULL WHERE id = ?")
-            .run(new Date().toISOString(), outboxId);
-          if (entityType === 'PRODUCT' || entityType === 'CATEGORY' || entityType === 'CUSTOMER' || entityType === 'SUPPLIER') {
-            this.markLocalSyncedVersion(entityType, String(row.entity_id), Number(payload.version ?? row.version ?? 1));
-          }
-        } catch (err) {
-          const attempts = Number(row.attempts) + 1;
-          const backoffMs = Math.min(3600_000, Math.pow(2, attempts) * 4000);
-          const nextRetry = new Date(Date.now() + backoffMs).toISOString();
-          const msg = err instanceof Error ? err.message : String(err);
-          this.db
-            .prepare("UPDATE sync_outbox SET status = 'FAILED', attempts = ?, next_retry_at = ?, last_error = ? WHERE id = ?")
-            .run(attempts, nextRetry, msg, outboxId);
-          throw err;
-        }
-      }
+      // 2. Push pending local outbox items idempotently. One refused record must not hold back the rest.
+      const pushErrors = await this.pushOutbox(cfg.url, cfg.anonKey);
 
       // 3. Process pending remote print jobs if a printer hook is attached
       await this.processPendingRemotePrintJobs(cfg.url, cfg.anonKey, cfg.deviceId);
@@ -577,18 +588,91 @@ export class SyncService {
       });
 
       this.saveMeta('last_sync_at', new Date().toISOString());
-      this.lastError = null;
-      if (changedEntities.length > 0) {
-        this.hooks.onDataUpdated?.(changedEntities);
-      }
+      this.lastError = [...pushErrors, ...this.pullErrors][0] ?? null;
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err);
     } finally {
       this.isSyncing = false;
-      this.hooks.onStatusChanged?.(this.getStatus());
+      if (!this.stopped) this.hooks.onStatusChanged?.(this.getStatus());
+      if (this.syncRequested) {
+        this.syncRequested = false;
+        this.scheduleImmediateSync(100);
+      }
     }
 
     return this.getStatus();
+  }
+
+  private async pushOutbox(url: string, anonKey: string): Promise<string[]> {
+    const errors: string[] = [];
+    const tried = new Set<string>();
+    for (let batch = 0; batch < MAX_PUSH_BATCHES && !this.stopped; batch++) {
+      const rows = this.db
+        .prepare(
+          `SELECT rowid AS seq, * FROM sync_outbox
+           WHERE status IN ('PENDING', 'FAILED')
+           AND (next_retry_at IS NULL OR next_retry_at <= ?)
+           ORDER BY created_at ASC, rowid ASC LIMIT ?`
+        )
+        .all(new Date().toISOString(), PUSH_BATCH_SIZE + tried.size)
+        .filter((r) => !tried.has(String(r.id)));
+      if (rows.length === 0) break;
+
+      for (const row of rows) {
+        const outboxId = String(row.id);
+        tried.add(outboxId);
+        const entityType = String(row.entity_type);
+        const payload = JSON.parse(String(row.payload_json)) as Record<string, unknown>;
+        if (this.isBlockedByEarlierRow(row, entityType, payload)) continue;
+        try {
+          await this.pushEntity(url, anonKey, entityType, payload, row.idempotency_key ? String(row.idempotency_key) : outboxId);
+          this.db
+            .prepare("UPDATE sync_outbox SET status = 'SYNCED', synced_at = ?, last_error = NULL WHERE id = ?")
+            .run(new Date().toISOString(), outboxId);
+          this.markLocalSyncedVersion(entityType, String(row.entity_id), Number(payload.version ?? row.version ?? 1));
+        } catch (err) {
+          // Offline or signed out is not the record's fault: keep it PENDING without a growing delay.
+          if (err instanceof CloudUnavailableError) throw err;
+          const attempts = Number(row.attempts) + 1;
+          const backoffMs = Math.min(3600_000, Math.pow(2, attempts) * 4000);
+          const msg = err instanceof Error ? err.message : String(err);
+          this.db
+            .prepare("UPDATE sync_outbox SET status = 'FAILED', attempts = ?, next_retry_at = ?, last_error = ? WHERE id = ?")
+            .run(attempts, new Date(Date.now() + backoffMs).toISOString(), msg, outboxId);
+          errors.push(`${entityType}: ${msg}`);
+        }
+      }
+    }
+    return errors;
+  }
+
+  /** Keeps order per record: an old failed copy must not land after a newer one, nor a movement before its product. */
+  private isBlockedByEarlierRow(row: Record<string, unknown>, entityType: string, payload: Record<string, unknown>): boolean {
+    const waitsFor: Array<[string, string]> = [[entityType, String(row.entity_id)]];
+    if (entityType === 'STOCK_MOVEMENT') waitsFor.push(['PRODUCT', String(payload.productId)]);
+    if (entityType === 'SALE_PAYMENT_UPDATE') waitsFor.push(['SALE', String(payload.id)]);
+    if (entityType === 'SALE') waitsFor.push(['SALE_PAYMENT_UPDATE', String(payload.id)]);
+    if (entityType === 'CASH_MOVEMENT') waitsFor.push(['CASH_SHIFT', String(payload.shift_id)]);
+    return waitsFor.some(([type, id]) =>
+      Boolean(
+        this.db
+          .prepare(
+            `SELECT 1 FROM sync_outbox WHERE entity_type = ? AND entity_id = ? AND status IN ('PENDING','FAILED')
+             AND (created_at < ? OR (created_at = ? AND rowid < ?)) LIMIT 1`
+          )
+          .get(type, id, row.created_at, row.created_at, row.seq)
+      )
+    );
+  }
+
+  /** Totals copied from the cloud already contain everything up to this moment; older deltas must not be applied again. */
+  private rememberSnapshot(entityType: string, id: string, at: unknown): void {
+    this.saveMeta(`snapshot_${entityType}_${id}`, String(at || new Date().toISOString()));
+  }
+
+  private isInSnapshot(entityType: string, id: string, at: string): boolean {
+    const snap = this.db.prepare('SELECT value FROM sync_metadata WHERE key = ?').get(`snapshot_${entityType}_${id}`);
+    return Boolean(snap) && new Date(at).getTime() <= new Date(String(snap!.value)).getTime();
   }
 
   // =========================================================================
@@ -675,6 +759,7 @@ export class SyncService {
 
     if (!local) {
       this.applyRemoteProductUnchecked(r, remoteVer, true);
+      this.rememberSnapshot('PRODUCT', id, remoteUpdated);
       return true;
     }
 
@@ -690,7 +775,7 @@ export class SyncService {
     }
 
     // Concurrent edit detection (both platforms edited metadata since last sync)
-    if ((hasPendingMeta || localVer > syncedVer) && remoteVer > syncedVer && String(r.last_modified_by || '') !== DEFAULT_DEVICE_ID) {
+    if ((hasPendingMeta || localVer > syncedVer) && remoteVer > syncedVer && ![DEFAULT_DEVICE_ID, 'desktop'].includes(String(r.last_modified_by || ''))) {
       const differs =
         String(local.name) !== String(r.name) ||
         Number(local.retail_price_cents) !== Number(r.retail_price_cents) ||
@@ -818,12 +903,15 @@ export class SyncService {
     if (!prod) return false;
 
     const delta = Number(r.qty_change || 0);
-    const prev = Number(prod.stock_qty);
-    const next = prev + delta;
     const now = String(r.created_at || new Date().toISOString());
+    const counted = this.isInSnapshot('PRODUCT', productId, now); // Keep the history row, leave the stock alone
+    const prev = counted ? Number(r.previous_qty ?? prod.stock_qty) : Number(prod.stock_qty);
+    const next = counted ? Number(r.new_qty ?? prod.stock_qty) : prev + delta;
 
     this.db.transaction(() => {
-      this.db.prepare('UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?').run(Math.max(0, next), now, productId);
+      if (!counted) {
+        this.db.prepare('UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?').run(Math.max(0, next), now, productId);
+      }
       this.db
         .prepare(
           `INSERT INTO stock_movements (
@@ -838,7 +926,7 @@ export class SyncService {
           String(r.performed_by || 'Web Admin'), now
         );
 
-      if (next < 0) {
+      if (!counted && next < 0) {
         this.recordConflict('STOCK', productId, String(prod.name), Number(prod.version || 1), Number(prod.version || 1) + 1, {
           local_qty_before: prev,
         }, {
@@ -921,6 +1009,7 @@ export class SyncService {
             .prepare('UPDATE customers SET outstanding_balance_cents = outstanding_balance_cents + ?, updated_at = ? WHERE id = ?')
             .run(Number(r.outstanding_cents), createdAt, customerId);
         }
+        this.rememberSnapshot('SALE', id, r.updated_at || createdAt);
       });
       return true;
     }
@@ -952,7 +1041,9 @@ export class SyncService {
     this.db.transaction(() => {
       this.db.prepare('UPDATE customers SET outstanding_balance_cents = ?, updated_at = ? WHERE id = ?').run(newBal, createdAt, customerId);
 
-      if (saleId && this.db.prepare('SELECT id FROM sales WHERE id = ?').get(saleId)) {
+      if (saleId && this.isInSnapshot('SALE', saleId, createdAt)) {
+        // The sale arrived with this payment already included
+      } else if (saleId && this.db.prepare('SELECT id FROM sales WHERE id = ?').get(saleId)) {
         const s = this.db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId)!;
         const nextPaid = Math.min(Number(s.grand_total_cents), Number(s.paid_amount_cents) + applied);
         const nextOut = Math.max(0, Number(s.grand_total_cents) - nextPaid);
@@ -963,6 +1054,7 @@ export class SyncService {
         const openSales = this.db.prepare('SELECT * FROM sales WHERE customer_id = ? AND outstanding_cents > 0 ORDER BY created_at ASC').all(customerId);
         for (const s of openSales) {
           if (remaining <= 0) break;
+          if (this.isInSnapshot('SALE', String(s.id), createdAt)) continue;
           const out = Number(s.outstanding_cents);
           const alloc = Math.min(remaining, out);
           const nextPaid = Number(s.paid_amount_cents) + alloc;
@@ -1170,15 +1262,18 @@ export class SyncService {
   private async connectRealtime(): Promise<void> {
     const cfg = this.getCloudConfig();
     if (!cfg.enabled || !cfg.url || !cfg.anonKey || !this.accessToken) return;
+    this.rtLastAttempt = Date.now();
     await this.disconnectRealtime();
 
     try {
+      await this.ensureFreshToken(cfg.url, cfg.anonKey);
       this.rtClient = createClient(cfg.url, cfg.anonKey, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
       await this.rtClient.realtime.setAuth(this.accessToken);
       const trigger = () => this.scheduleImmediateSync(250);
-      this.rtChannel = this.rtClient
+      const client = this.rtClient;
+      this.rtChannel = client
         .channel('desktop-bidirectional-sync')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'products_sync' }, trigger)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'categories_sync' }, trigger)
@@ -1196,6 +1291,9 @@ export class SyncService {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_movements_sync' }, trigger)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'remote_print_jobs' }, trigger)
         .subscribe((status) => {
+          if (this.rtClient !== client) return; // A replaced connection must not change the current state
+          // Changes made while the channel was down are not replayed, so catch up right away
+          if (status === 'SUBSCRIBED') this.scheduleImmediateSync(100);
           this.realtimeConnected = status === 'SUBSCRIBED';
           this.hooks.onStatusChanged?.(this.getStatus());
         });
@@ -1206,11 +1304,14 @@ export class SyncService {
 
   private async disconnectRealtime(): Promise<void> {
     this.realtimeConnected = false;
-    if (this.rtChannel && this.rtClient) {
-      await this.rtClient.removeChannel(this.rtChannel).catch(() => undefined);
-    }
+    const client = this.rtClient;
+    const channel = this.rtChannel;
     this.rtChannel = null;
     this.rtClient = null;
+    if (channel && client) {
+      await client.removeChannel(channel).catch(() => undefined);
+      void client.realtime.disconnect();
+    }
   }
 
   // =========================================================================
@@ -1227,19 +1328,44 @@ export class SyncService {
       entityLabel: string
     ) => {
       const cursorKey = `cursor_${table}`;
-      const cursorRow = this.db.prepare('SELECT value FROM sync_metadata WHERE key = ?').get(cursorKey);
-      const filter = cursorRow?.value ? `&${tsCol}=gt.${encodeURIComponent(String(cursorRow.value))}` : '';
-      const res = await this.authFetch(`${url}/rest/v1/${table}?select=*&order=${tsCol}.asc&limit=500${filter}`, anonKey);
-      if (!res.ok) return;
-      const rows = (await res.json()) as Array<Record<string, unknown>>;
+      const cursor = String(this.db.prepare('SELECT value FROM sync_metadata WHERE key = ?').get(cursorKey)?.value || '');
+      const from = cursor && tsCol === 'created_at' ? new Date(new Date(cursor).getTime() - APPEND_OVERLAP_MS).toISOString() : cursor;
+      const filter = from ? `&${tsCol}=gt.${encodeURIComponent(from)}` : '';
       let anyApplied = false;
-      let maxTs = cursorRow?.value ? String(cursorRow.value) : '';
-      for (const row of rows) {
-        if (applyRow(row)) anyApplied = true;
-        const ts = String(row[tsCol] || '');
-        if (ts && ts > maxTs) maxTs = ts;
+      let maxTs = cursor;
+      let firstBadTs = '';
+      const isLater = (a: string, b: string) => !b || (new Date(a).getTime() - new Date(b).getTime() || (a > b ? 1 : -1)) > 0;
+
+      for (let offset = 0; ; offset += PULL_PAGE_SIZE) {
+        const res = await this.authFetch(
+          `${url}/rest/v1/${table}?select=*&order=${tsCol}.asc,id.asc&limit=${PULL_PAGE_SIZE}&offset=${offset}${filter}`,
+          anonKey
+        );
+        if (!res.ok) {
+          this.pullErrors.push(`${table}: download failed (${res.status})`);
+          return;
+        }
+        const rows = (await res.json()) as Array<Record<string, unknown>>;
+        for (const row of rows) {
+          const ts = String(row[tsCol] || '');
+          try {
+            if (applyRow(row)) anyApplied = true;
+          } catch (err) {
+            this.pullErrors.push(`${table} ${String(row.id)}: ${err instanceof Error ? err.message : String(err)}`);
+            firstBadTs ||= ts;
+          }
+          if (ts && isLater(ts, maxTs)) maxTs = ts;
+        }
+        if (rows.length < PULL_PAGE_SIZE) {
+          // Never move past the server's own clock: a fast shop PC would otherwise hide the next web edits.
+          const serverNow = new Date(res.headers.get('date') || Date.now()).toISOString();
+          if (maxTs && isLater(maxTs, serverNow)) maxTs = serverNow;
+          break;
+        }
       }
-      if (maxTs && rows.length > 0) this.saveMeta(cursorKey, maxTs);
+      // Stay just before a row that could not be saved, so it is tried again
+      if (firstBadTs) maxTs = new Date(new Date(firstBadTs).getTime() - 1).toISOString();
+      if (maxTs && maxTs !== cursor) this.saveMeta(cursorKey, maxTs);
       if (anyApplied) changed.push(entityLabel);
     };
 
@@ -1366,7 +1492,11 @@ export class SyncService {
     await pullIncremental('suppliers_sync', 'updated_at', (r) => this.reconcileRemoteSupplier(r), 'SUPPLIER');
     await pullIncremental('services_sync', 'updated_at', (r) => this.reconcileRemoteService(r), 'SERVICE');
     await pullIncremental('products_sync', 'updated_at', (r) => this.reconcileRemoteProduct(r), 'PRODUCT');
-    await pullIncremental('customers_sync', 'updated_at', (r) => this.reconcileRemoteCustomer(r), 'CUSTOMER');
+    const pulledCustomers: Array<Record<string, unknown>> = [];
+    await pullIncremental('customers_sync', 'updated_at', (r) => {
+      pulledCustomers.push(r);
+      return this.reconcileRemoteCustomer(r);
+    }, 'CUSTOMER');
     await pullIncremental('sales_sync', 'updated_at', (r) => this.reconcileRemoteSale(r), 'SALE');
     await pullIncremental('stock_movements_sync', 'created_at', (r) => this.reconcileRemoteStockMovement(r), 'STOCK_MOVEMENT');
     await pullIncremental('customer_payments_sync', 'created_at', (r) => this.reconcileRemoteCustomerPayment(r), 'CUSTOMER_PAYMENT');
@@ -1374,6 +1504,18 @@ export class SyncService {
     await pullIncremental('expenses_sync', 'created_at', (r) => this.reconcileRemoteExpense(r), 'EXPENSE');
     await pullIncremental('cash_shifts_sync', 'updated_at', (r) => this.reconcileRemoteCashShift(r), 'CASH_SHIFT');
     await pullIncremental('cash_movements_sync', 'created_at', (r) => this.reconcileRemoteCashMovement(r), 'CASH_MOVEMENT');
+
+    // The cloud updates a balance together with its sale, payment or return. Once nothing local is waiting, that total is right.
+    const waiting = this.db
+      .prepare("SELECT 1 FROM sync_outbox WHERE entity_type IN ('CUSTOMER','CUSTOMER_PAYMENT','SALE','RETURN') AND status IN ('PENDING','FAILED') LIMIT 1")
+      .get();
+    if (!waiting) {
+      for (const c of pulledCustomers) {
+        this.db
+          .prepare('UPDATE customers SET outstanding_balance_cents = ? WHERE id = ?')
+          .run(Number(c.outstanding_balance_cents || 0), String(c.id));
+      }
+    }
 
     return Array.from(new Set(changed));
   }
@@ -1744,22 +1886,57 @@ export class SyncService {
       Authorization: `Bearer ${this.accessToken}`,
       ...(init.headers || {}),
     });
-    const res = await fetch(inputUrl, { ...init, headers: buildHeaders() });
-    if (res.status === 401 && this.refreshToken) {
-      const cfg = this.getCloudConfig();
-      await this.refreshCloudToken(cfg.url, cfg.anonKey);
-      return fetch(inputUrl, { ...init, headers: buildHeaders() });
-    }
-    return res;
+    const send = async () => {
+      try {
+        return await fetch(inputUrl, { ...init, headers: buildHeaders() });
+      } catch (err) {
+        throw new CloudUnavailableError(`Cloud is not reachable: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
+    const res = await send();
+    if (res.status !== 401) return res;
+    const cfg = this.getCloudConfig();
+    await this.refreshCloudToken(cfg.url, cfg.anonKey);
+    return send();
   }
 
-  private async refreshCloudToken(url: string, anonKey: string): Promise<void> {
-    const res = await fetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
-      method: 'POST',
-      headers: { apikey: anonKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: this.refreshToken }),
+  private async ensureFreshToken(url: string, anonKey: string): Promise<void> {
+    try {
+      const claims = JSON.parse(Buffer.from(String(this.accessToken).split('.')[1] || '', 'base64url').toString()) as { exp?: number };
+      if (claims.exp && claims.exp * 1000 - Date.now() > 120_000) return;
+    } catch {
+      return; // Not a readable JWT: let the server decide
+    }
+    await this.refreshCloudToken(url, anonKey);
+  }
+
+  /** A refresh token works once, so parallel callers share one request. */
+  private refreshCloudToken(url: string, anonKey: string): Promise<void> {
+    this.refreshing ??= this.requestNewToken(url, anonKey).finally(() => {
+      this.refreshing = null;
     });
-    if (!res.ok) throw new Error('Cloud session expired. Please re-authenticate in Sync Settings.');
+    return this.refreshing;
+  }
+
+  private async requestNewToken(url: string, anonKey: string): Promise<void> {
+    let res: Response;
+    try {
+      res = await fetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: this.refreshToken }),
+      });
+    } catch (err) {
+      throw new CloudUnavailableError(`Cloud is not reachable: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (res.status === 429 || res.status >= 500) throw new CloudUnavailableError(`Cloud login is busy (${res.status}). Retrying.`);
+    if (!res.ok) {
+      this.accessToken = null;
+      this.refreshToken = null;
+      this.db.prepare("DELETE FROM sync_metadata WHERE key IN ('cloud_access_token','cloud_refresh_token')").run();
+      void this.disconnectRealtime();
+      throw new CloudUnavailableError('Cloud session expired. Please sign in again in Sync Settings.');
+    }
     const json = (await res.json()) as Record<string, unknown>;
     this.accessToken = String(json.access_token || '');
     this.refreshToken = String(json.refresh_token || '');

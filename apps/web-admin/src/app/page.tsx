@@ -204,6 +204,8 @@ export default function RemoteAdminDashboardPage() {
       setServices(!srvRes.error ? ((srvRes.data as WebServiceRow[]) || []) : []);
       setCashShifts(!shRes.error ? ((shRes.data as WebCashShiftRow[]) || []) : []);
       setCashMovements(!cmRes.error ? ((cmRes.data as WebCashMovementRow[]) || []) : []);
+      const failed = [salRes, prodRes, catRes, custRes, movRes, setRes].find((x) => x.error);
+      if (failed?.error) throw new Error(failed.error.message);
       setLastFetchedAt(new Date().toISOString());
       setSyncErr(null);
     } catch (err) {
@@ -224,10 +226,29 @@ export default function RemoteAdminDashboardPage() {
     void fetchAll();
     if (!supabase) return;
 
-    const trigger = () => void fetchAll();
+    // One sale touches several tables: wait for the burst to end and load once
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let live = false;
+    const trigger = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void fetchAll(), 400);
+    };
+    // The shop PC reports every 15 seconds, so refresh only its own row
+    const heartbeat = async () => {
+      const { data } = await supabase.from('shop_devices').select('*').order('last_seen_at', { ascending: false });
+      if (data) setDevices(data as WebDeviceRow[]);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') trigger();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', trigger);
+    const fallback = setInterval(() => {
+      if (!live && document.visibilityState === 'visible') trigger();
+    }, 30_000);
     const channel = supabase
       .channel('frency-erp-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'shop_devices' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'shop_devices' }, () => void heartbeat())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'sales_sync' }, trigger)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'products_sync' }, trigger)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'categories_sync' }, trigger)
@@ -245,11 +266,20 @@ export default function RemoteAdminDashboardPage() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'services_sync' }, trigger)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_shifts_sync' }, trigger)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_movements_sync' }, trigger)
-      .subscribe((st) => setRealtimeLive(st === 'SUBSCRIBED'));
+      .subscribe((st) => {
+        const joined = st === 'SUBSCRIBED';
+        if (joined && !live) trigger(); // Changes made before the channel opened are not replayed
+        live = joined;
+        setRealtimeLive(joined);
+      });
 
     return () => {
       window.removeEventListener('online', onOn);
       window.removeEventListener('offline', onOff);
+      clearTimeout(timer);
+      clearInterval(fallback);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', trigger);
       void supabase.removeChannel(channel);
     };
   }, [supabase, fetchAll]);

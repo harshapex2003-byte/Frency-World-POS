@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ShieldCheck } from 'lucide-react';
+import { LockKeyhole, ShieldCheck, UserRound } from 'lucide-react';
+import { AuthScene, GoButton, LineField } from '@/components/AuthScene';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 
 export default function AdminLoginPage() {
@@ -18,6 +19,13 @@ export default function AdminLoginPage() {
   const [mfaCode, setMfaCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+
+  const openDashboard = () => {
+    setLeaving(true);
+    setTimeout(() => router.push('/'), 240);
+  };
 
   const resolveOwnerEmail = (input: string) => {
     const clean = input.trim();
@@ -34,11 +42,19 @@ export default function AdminLoginPage() {
       return;
     }
     setError('');
+    setNotice('');
+    setUnconfirmed(false);
     setBusy(true);
     try {
       const email = resolveOwnerEmail(identifier);
       const { data: authData, error: signErr } = await supabase.auth.signInWithPassword({ email, password });
-      if (signErr) throw signErr;
+      if (signErr) {
+        if (signErr.code === 'email_not_confirmed') {
+          setUnconfirmed(true);
+          throw new Error('This email is not confirmed yet. Open the link in the confirmation email, or send a new one.');
+        }
+        throw signErr;
+      }
 
       if (authData.user) {
         const { data: prof } = await supabase
@@ -62,7 +78,7 @@ export default function AdminLoginPage() {
           return;
         }
       }
-      router.push('/');
+      openDashboard();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
     } finally {
@@ -81,11 +97,15 @@ export default function AdminLoginPage() {
     setBusy(true);
     try {
       const email = resolveOwnerEmail(identifier);
-      const { data, error: signUpError } = await supabase.auth.signUp({ email, password });
+      const { data, error: signUpError } = await supabase.auth.signUp({
+        email,
+        password,
+        options: { emailRedirectTo: `${window.location.origin}/login` },
+      });
       if (signUpError) throw signUpError;
       if (data.session) {
         setNotice('Owner account created successfully. Opening dashboard…');
-        router.push('/');
+        openDashboard();
       } else {
         setNotice('Account created. Check your email and confirm the verification link, then sign in.');
         setSetupMode(false);
@@ -94,6 +114,23 @@ export default function AdminLoginPage() {
       setError(err instanceof Error ? err.message : 'Owner setup failed');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const resendConfirmation = async () => {
+    if (!supabase) return;
+    setBusy(true);
+    setError('');
+    const { error: resendError } = await supabase.auth.resend({
+      type: 'signup',
+      email: resolveOwnerEmail(identifier),
+      options: { emailRedirectTo: `${window.location.origin}/login` },
+    });
+    setBusy(false);
+    if (resendError) setError(resendError.message);
+    else {
+      setUnconfirmed(false);
+      setNotice('A new confirmation email is on its way. Open its link, then sign in here.');
     }
   };
 
@@ -111,7 +148,7 @@ export default function AdminLoginPage() {
         code: mfaCode,
       });
       if (verErr) throw verErr;
-      router.push('/');
+      openDashboard();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid 2FA code');
     } finally {
@@ -119,104 +156,61 @@ export default function AdminLoginPage() {
     }
   };
 
-  return (
-    <div className="min-h-screen bg-[#172554] flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-2xl bg-white p-7 shadow-2xl border-t-4 border-[#DB2777]">
-        <div className="flex items-center gap-3 mb-6">
-          <img
-            src="/frency-logo.png"
-            alt="Frency World"
-            className="h-12 w-12 rounded-xl object-cover bg-black border-b-4 border-[#DB2777] shadow-sm shrink-0"
-          />
-          <div>
-            <h1 className="text-lg font-extrabold text-[#172554]">Frency World Remote Admin</h1>
-            <p className="text-xs text-slate-500">24/7 Cloud Dashboard · Secured with 2FA</p>
-          </div>
-        </div>
-
-        {error && (
-          <div className="mb-4 rounded-lg bg-red-50 border border-red-200 p-3 text-xs font-semibold text-[#DC2626]">
-            {error}
-          </div>
-        )}
-
-        {notice && (
-          <div className="mb-4 rounded-lg bg-emerald-50 border border-emerald-200 p-3 text-xs font-semibold text-emerald-700">
-            {notice}
-          </div>
-        )}
-
-        {!mfaRequired ? (
-          <form onSubmit={setupMode ? handleOwnerSetup : handleLogin} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">Admin Username or Email</label>
-              <input
-                required
-                type="text"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="Admin"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">Password</label>
-              <input
-                required
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full rounded-xl bg-[#DB2777] py-3 text-sm font-bold text-white hover:bg-[#be185d] disabled:opacity-50"
-            >
-              {busy ? 'Please wait…' : setupMode ? 'Create Secure Owner Account' : 'Sign In to Cloud Admin'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSetupMode((value) => !value);
-                setError('');
-                setNotice('');
-              }}
-              className="w-full text-xs font-semibold text-[#172554] hover:text-[#DB2777]"
-            >
-              {setupMode ? 'Already registered? Sign in' : 'First-time setup? Create owner account'}
-            </button>
-          </form>
-        ) : (
-          <form onSubmit={handleMfaVerify} className="space-y-4">
-            <div className="flex items-center gap-2 text-sm font-bold text-[#172554]">
-              <ShieldCheck className="h-5 w-5 text-[#16A34A]" />
-              Two-Factor Authentication Required
-            </div>
-            <input
-              required
-              autoFocus
-              maxLength={6}
-              value={mfaCode}
-              onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, ''))}
-              placeholder="6-digit authenticator code"
-              className="w-full rounded-lg border border-slate-300 px-3 py-3 text-center text-xl font-bold tracking-widest"
-            />
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full rounded-xl bg-[#172554] py-3 text-sm font-bold text-white"
-            >
-              {busy ? 'Verifying...' : 'Verify & Open Dashboard'}
-            </button>
-          </form>
-        )}
-
-        <p className="mt-6 text-center text-[11px] text-slate-400">
-          Harsh Apex Digital Solutions · harshapex.com.lk
+  const messages = (
+    <>
+      {error && (
+        <p key={error} role="alert" className="auth-error auth-note">
+          {error}
         </p>
-      </div>
-    </div>
+      )}
+      {notice && (
+        <p role="status" className="auth-note" data-good>
+          {notice}
+        </p>
+      )}
+    </>
+  );
+
+  return (
+    <AuthScene
+      mode={mfaRequired ? 'pin' : 'login'}
+      logo="/frency-logo.png"
+      heading={mfaRequired ? 'One more step' : setupMode ? 'Create the owner account' : 'Welcome back'}
+      sub={mfaRequired ? 'Enter the 6-digit code from your authenticator app.' : 'Sales, stock and reports for Frency World.'}
+      leaving={leaving}
+    >
+      {!mfaRequired ? (
+        <form onSubmit={setupMode ? handleOwnerSetup : handleLogin} className="auth-stack">
+          {messages}
+          {unconfirmed && (
+            <button type="button" disabled={busy} onClick={() => void resendConfirmation()} className="auth-link justify-self-start">
+              Send a new confirmation email
+            </button>
+          )}
+          <LineField icon={UserRound} label="Username or email" required autoComplete="username" autoCapitalize="none" spellCheck={false} value={identifier} onValue={setIdentifier} />
+          <LineField icon={LockKeyhole} label="Password" type="password" required autoComplete={setupMode ? 'new-password' : 'current-password'} value={password} onValue={setPassword} />
+          <GoButton busy={busy}>{setupMode ? 'Create account' : 'Sign in'}</GoButton>
+          <button
+            type="button"
+            className="auth-link justify-self-center"
+            onClick={() => {
+              setSetupMode((value) => !value);
+              setError('');
+              setNotice('');
+              setUnconfirmed(false);
+            }}
+          >
+            {setupMode ? 'Already registered? Sign in' : 'First time? Create the owner account'}
+          </button>
+        </form>
+      ) : (
+        <form onSubmit={handleMfaVerify} className="auth-stack">
+          {messages}
+          <LineField icon={ShieldCheck} label="6-digit code" required autoFocus inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={mfaCode} onValue={(v) => setMfaCode(v.replace(/\D/g, ''))} />
+          <GoButton busy={busy}>Verify</GoButton>
+        </form>
+      )}
+      <p className="auth-foot">Harsh Apex Digital Solutions</p>
+    </AuthScene>
   );
 }

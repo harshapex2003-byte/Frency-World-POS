@@ -174,15 +174,36 @@ export default function WebPosPage() {
   useEffect(() => {
     void loadData();
     if (!supabase) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let live = false;
+    const trigger = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void loadData(), 400);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') trigger();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', trigger);
+    const fallback = setInterval(() => {
+      if (!live && document.visibilityState === 'visible') trigger();
+    }, 30_000);
     const channel = supabase
       .channel('web-pos-v11')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'products_sync' }, () => void loadData())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'categories_sync' }, () => void loadData())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'customers_sync' }, () => void loadData())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'services_sync' }, () => void loadData())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'business_settings_sync' }, () => void loadData())
-      .subscribe();
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'products_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'categories_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'customers_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'services_sync' }, trigger)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'business_settings_sync' }, trigger)
+      .subscribe((st) => {
+        if (st === 'SUBSCRIBED' && !live) trigger();
+        live = st === 'SUBSCRIBED';
+      });
     return () => {
+      clearTimeout(timer);
+      clearInterval(fallback);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', trigger);
       void supabase.removeChannel(channel);
     };
   }, [supabase, loadData]);

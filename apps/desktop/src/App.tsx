@@ -4,6 +4,7 @@ import { AppShell } from './components/AppShell';
 import { ToastContainer } from './components/UiPrimitives';
 import { SetupWizardPage } from './pages/SetupWizardPage';
 import { LoginPage } from './pages/LoginPage';
+import { Curtain } from './components/AuthScene';
 import { PosPage } from './pages/PosPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { SupervisorDashboardPage } from './pages/SupervisorDashboardPage';
@@ -68,7 +69,8 @@ const AppRouter: React.FC = () => {
     }
   };
 
-  return <AppShell>{renderPage()}</AppShell>;
+  return <AppShell>
+      <Curtain />{renderPage()}</AppShell>;
 };
 
 export const App: React.FC = () => (
