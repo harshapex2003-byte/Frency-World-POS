@@ -91,10 +91,10 @@ export class BillingService {
       const seqRow = this.db
         .prepare("SELECT next_receipt_number, next_invoice_number, receipt_prefix, invoice_prefix FROM business_settings WHERE id = 'default'")
         .get()!;
-      const nextRec = Number(seqRow.next_receipt_number || 1);
-      const nextInv = Number(seqRow.next_invoice_number || 1);
       const recPrefix = String(seqRow.receipt_prefix || 'FW');
       const invPrefix = String(seqRow.invoice_prefix || 'INV');
+      const nextRec = this.nextFreeNumber('bill_number', `${recPrefix}-${year}-`, Number(seqRow.next_receipt_number || 1));
+      const nextInv = this.nextFreeNumber('invoice_number', `${invPrefix}-${year}-`, Number(seqRow.next_invoice_number || 1));
 
       const billNumber = `${recPrefix}-${year}-${String(nextRec).padStart(5, '0')}`;
       const invoiceNumber = input.generateInvoice
@@ -340,6 +340,20 @@ export class BillingService {
     });
   }
 
+  /**
+   * The stored counter can fall behind the sales table: bills from another PC arrive through sync without moving it.
+   * Never go below the counter, and never reuse a number that a sale already has.
+   */
+  private nextFreeNumber(column: 'bill_number' | 'invoice_number', prefix: string, counter: number): number {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(CAST(SUBSTR(${column}, ?) AS INTEGER)) AS top FROM sales
+         WHERE SUBSTR(${column}, 1, ?) = ? AND SUBSTR(${column}, ?) NOT GLOB '*[^0-9]*'`
+      )
+      .get(prefix.length + 1, prefix.length, prefix, prefix.length + 1);
+    return Math.max(counter, Number(row?.top || 0) + 1);
+  }
+
   ensureInvoiceForSale(actor: UserSummary, saleId: string): SaleRecord {
     const sale = this.getSaleById(saleId);
     if (sale.invoiceNumber) return sale;
@@ -351,8 +365,8 @@ export class BillingService {
       const seqRow = this.db
         .prepare("SELECT next_invoice_number, invoice_prefix FROM business_settings WHERE id = 'default'")
         .get()!;
-      const nextInv = Number(seqRow.next_invoice_number || 1);
       const invPrefix = String(seqRow.invoice_prefix || 'INV');
+      const nextInv = this.nextFreeNumber('invoice_number', `${invPrefix}-${year}-`, Number(seqRow.next_invoice_number || 1));
       const invoiceNumber = `${invPrefix}-${year}-${String(nextInv).padStart(5, '0')}`;
 
       this.db

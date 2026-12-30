@@ -665,7 +665,12 @@ export class SyncService {
           this.db
             .prepare("UPDATE sync_outbox SET status = 'FAILED', attempts = ?, next_retry_at = ?, last_error = ? WHERE id = ?")
             .run(attempts, new Date(Date.now() + backoffMs).toISOString(), msg, outboxId);
-          errors.push(`${entityType}: ${msg}`);
+          const label = payload.name ? ` "${String(payload.name)}"` : '';
+          errors.push(
+            /numeric field overflow/i.test(msg)
+              ? `${entityType}${label}: the stock quantity is too large (was a barcode typed there?). Correct it and it will upload.`
+              : `${entityType}${label}: ${msg}`
+          );
         }
       }
     }

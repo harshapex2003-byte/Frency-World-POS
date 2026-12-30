@@ -205,6 +205,20 @@ test('the first upload keeps product photos', async () => {
   assert.equal(cloud.data.get('products_sync')!.find((r) => r.id === 'p1')!.thumbnail_url, 'http://img/h1.webp');
 });
 
+test('a bill number that already exists from another PC is skipped instead of blocking the sale', async () => {
+  const cloud = await fakeSupabase();
+  const s = shop(cloud.url);
+  s.product('p1', 'Pen', 50);
+  s.sell('p1', 1);
+  s.sell('p1', 1);
+  s.db.prepare("UPDATE business_settings SET next_receipt_number = 1, next_invoice_number = 1 WHERE id = 'default'").run();
+  s.sell('p1', 1);
+  s.sell('p1', 1);
+  const bills = s.db.prepare('SELECT bill_number b FROM sales ORDER BY b').all().map((r) => String(r.b).slice(-5));
+  assert.deepEqual(bills, ['00001', '00002', '00003', '00004']);
+  assert.equal(s.stock('p1'), 46);
+});
+
 test('an account without a Frency World role is refused with a clear message', async () => {
   const cloud = await fakeSupabase({ profile: null });
   const s = shop(cloud.url);
