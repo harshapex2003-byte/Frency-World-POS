@@ -34,7 +34,7 @@ export default function AdminLoginPage() {
 
   const resolveOwnerEmail = (input: string) => {
     const clean = input.trim();
-    if (clean.toLowerCase() === 'admin') {
+    if (['admin', 'gihan'].includes(clean.toLowerCase())) {
       return process.env.NEXT_PUBLIC_OWNER_EMAIL || 'harshapex2003@gmail.com';
     }
     return clean;

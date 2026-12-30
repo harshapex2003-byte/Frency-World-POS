@@ -122,7 +122,7 @@ export class SyncService {
       return { ok: false, error: 'Turn on Cloud Sync and save the settings first, then sign in.' };
     }
     const clean = identifier.trim();
-    const email = clean.toLowerCase() === 'admin' ? 'harshapex2003@gmail.com' : clean;
+    const email = ['admin', 'gihan'].includes(clean.toLowerCase()) ? 'harshapex2003@gmail.com' : clean;
     try {
       const res = await fetch(`${cfg.url}/auth/v1/token?grant_type=password`, {
         method: 'POST',
