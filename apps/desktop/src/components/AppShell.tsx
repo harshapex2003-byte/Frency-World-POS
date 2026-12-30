@@ -75,6 +75,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   if (!session) return <>{children}</>;
 
+  const cloudDisconnected = Boolean(syncStatus?.enabled && !syncStatus.cloudAuthenticated);
+
   const role = session.user.role;
   const rawNavItems: NavItem[] = [
     { id: 'admin_dashboard', label: 'Admin Dashboard', icon: <LayoutDashboard className="h-4 w-4" />, visible: role === 'SUPER_ADMIN' },
@@ -134,9 +136,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           {syncStatus?.enabled && (
             <button
               type="button"
-              onClick={() => void window.frencyApi.sync.syncNow(session.token)}
+              onClick={() => {
+                if (!cloudDisconnected) void window.frencyApi.sync.syncNow(session.token);
+                else if (can('settings.manage')) setActiveRoute('settings');
+              }}
               className={`rounded-full px-2.5 py-1 font-semibold ${
-                syncStatus.conflictCount > 0
+                cloudDisconnected || syncStatus.conflictCount > 0
                   ? 'bg-[#DC2626] text-white'
                   : syncStatus.failedCount > 0 || syncStatus.lastError
                   ? 'bg-amber-500 text-white'
@@ -154,7 +159,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   : 'Click to sync now'
               }
             >
-              {syncStatus.conflictCount > 0
+              {cloudDisconnected
+                ? language === 'si' ? 'Web Admin සම්බන්ධ නැත' : 'Web Admin not connected'
+                : syncStatus.conflictCount > 0
                 ? `${syncStatus.conflictCount} Conflict(s)`
                 : syncStatus.isSyncing
                 ? 'Syncing...'
@@ -230,6 +237,23 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
         {/* Main View */}
         <main className="flex-1 overflow-y-auto p-4">
+          {cloudDisconnected && can('settings.manage') && (
+            <div role="alert" className="mb-3 rounded-xl bg-[#DC2626] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shadow">
+              <div>
+                <strong>
+                  {language === 'si' ? 'මේ පරිගණකය Web Admin එකට සම්බන්ධ වී නැත.' : 'This PC is not connected to the Web Admin.'}
+                </strong>{' '}
+                {language === 'si'
+                  ? 'භාණ්ඩ සහ විකුණුම් මෙහි සුරැකෙයි, නමුත් සම්බන්ධ කරන තුරු Web Admin එකේ නොපෙනේ.'
+                  : 'Products and sales are saved here, but the Web Admin will not show them until you connect.'}
+              </div>
+              {activeRoute !== 'settings' && (
+                <button type="button" onClick={() => setActiveRoute('settings')} className="rounded-lg bg-white px-3 py-1.5 font-bold text-[#DC2626]">
+                  {language === 'si' ? 'සම්බන්ධ කරන්න' : 'Connect now'}
+                </button>
+              )}
+            </div>
+          )}
           {updateState?.updateAvailable && !updateDismissed && can('settings.manage') && (
             <div className="mb-3 rounded-xl bg-[#172554] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shadow">
               <div>

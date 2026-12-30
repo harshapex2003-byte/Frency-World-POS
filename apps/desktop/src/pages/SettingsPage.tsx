@@ -158,6 +158,7 @@ export const SettingsPage: React.FC = () => {
               <Cloud className="h-4 w-4 text-[#DB2777]" /> Connect Shop PC to Cloud Owner Account
             </h2>
             <p className="text-slate-500 mt-0.5">
+              Web Admin: <strong className={syncStatus?.cloudAuthenticated ? 'text-[#16A34A]' : 'text-[#DC2626]'}>{syncStatus?.cloudAuthenticated ? 'Connected' : 'Not connected'}</strong> ·
               Realtime: <strong>{syncStatus?.realtimeConnected ? 'Connected' : 'Polling Fallback'}</strong> ·
               Pending: <strong>{syncStatus?.pendingCount ?? 0}</strong> ·
               Failed: <strong>{syncStatus?.failedCount ?? 0}</strong> ·
@@ -168,10 +169,12 @@ export const SettingsPage: React.FC = () => {
           <button
             type="button"
             onClick={async () => {
-              await window.frencyApi.sync.syncNow(token);
+              const st = await window.frencyApi.sync.syncNow(token);
               await refreshSync();
               await loadConflicts();
-              notify('info', 'Bidirectional cloud sync cycle completed.');
+              if (!st.cloudAuthenticated) notify('error', 'Not connected to the Web Admin. Sign in below first.');
+              else if (st.lastError) notify('error', `Sync problem: ${st.lastError}`);
+              else notify('info', 'Bidirectional cloud sync cycle completed.');
             }}
             className="inline-flex items-center gap-1 rounded-lg bg-[#172554] px-3 py-1.5 font-bold text-white"
           >
@@ -187,14 +190,15 @@ export const SettingsPage: React.FC = () => {
               const res = await window.frencyApi.sync.signInCloud(token, cloudEmail, cloudPassword);
               if (res.ok) {
                 await refreshSync();
-                notify('success', 'Cloud sync authenticated!');
+                setCloudPassword('');
+                notify('success', 'Connected. Products and sales are now uploading to the Web Admin.');
               } else {
                 notify('error', res.error || 'Cloud sign in failed');
               }
             }}
             className="rounded-lg bg-[#16A34A] py-2 font-bold text-white"
           >
-            Authenticate Sync Device
+            Connect to Web Admin
           </button>
         </div>
         {syncStatus?.lastError && <p className="text-[#DC2626] font-semibold">Last Sync Error: {syncStatus.lastError}</p>}

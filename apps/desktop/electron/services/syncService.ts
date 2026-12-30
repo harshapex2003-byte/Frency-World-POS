@@ -152,6 +152,7 @@ export class SyncService {
       this.refreshToken = String(json.refresh_token || '');
       this.saveMeta('cloud_access_token', this.accessToken);
       this.saveMeta('cloud_refresh_token', this.refreshToken);
+      await this.requeueIfCloudWasReset(cfg.url, cfg.anonKey);
       this.enqueueInitialBackfill();
       await this.connectRealtime();
       void this.syncNow();
@@ -159,6 +160,31 @@ export class SyncService {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  /**
+   * This PC may have uploaded everything once and marked it as done, while the cloud was emptied afterwards.
+   * Without this check those products and sales would never reach the Web Admin again.
+   */
+  private async requeueIfCloudWasReset(url: string, anonKey: string): Promise<void> {
+    if (!this.db.prepare("SELECT 1 FROM sync_metadata WHERE key IN ('backfilled_v2','backfilled_v11_ops') LIMIT 1").get()) return;
+    // Every connected PC uploads its settings row and at least one staff account, so both missing means a wiped cloud.
+    for (const table of ['business_settings_sync', 'staff_accounts_sync', 'products_sync', 'sales_sync']) {
+      const res = await this.authFetch(`${url}/rest/v1/${table}?select=id&limit=1`, anonKey);
+      if (!res.ok) return;
+      if (((await res.json()) as unknown[]).length > 0) return;
+    }
+    this.db.transaction(() => {
+      this.db.prepare("DELETE FROM sync_metadata WHERE key IN ('backfilled_v1','backfilled_v2','backfilled_v11_ops')").run();
+      // The backfill covers current totals; these history rows are plain upserts and safe to send again.
+      // Stock movements are left out because the uploaded stock already includes them.
+      this.db
+        .prepare(
+          `UPDATE sync_outbox SET status = 'PENDING', attempts = 0, next_retry_at = NULL, last_error = NULL
+           WHERE status = 'SYNCED' AND entity_type IN ('CUSTOMER_PAYMENT','RETURN','STOCK_COUNT')`
+        )
+        .run();
+    });
   }
 
   enqueueInitialBackfill(): void {

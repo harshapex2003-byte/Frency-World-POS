@@ -168,6 +168,33 @@ test('first sign-in uploads the whole shop with payloads that match the cloud sc
   assert.equal(s.stock('p1'), 47);
 });
 
+test('a cloud that was emptied is filled again on the next sign-in, and a healthy one is left alone', async () => {
+  const cloud = await fakeSupabase();
+  const s = shop(cloud.url);
+  s.product('p1', 'Pen', 50);
+  s.sell('p1', 3);
+  await s.sync.signInCloudOwner('Admin', 'x');
+  await s.settle();
+  const queued = () => Number(s.db.prepare('SELECT COUNT(*) c FROM sync_outbox').get()!.c);
+  const before = queued();
+  await s.sync.signInCloudOwner('Admin', 'x');
+  await s.settle();
+  assert.equal(queued(), before);
+
+  for (const [t, rows] of cloud.data) if (t !== 'admin_profiles') rows.length = 0;
+  s.product('p2', 'Book', 10); // added while disconnected
+  s.sell('p1', 2);
+  await s.sync.signInCloudOwner('Admin', 'x');
+  await s.settle();
+  assert.deepEqual(cloud.failures, []);
+  const stock = (id: string) => cloud.data.get('products_sync')!.find((r) => r.id === id)?.stock_qty;
+  assert.equal(stock('p1'), 45);
+  assert.equal(stock('p2'), 10);
+  assert.equal(cloud.data.get('sales_sync')!.length, 2);
+  assert.equal(s.stock('p1'), 45);
+  assert.equal(s.sync.getStatus().pendingCount + s.sync.getStatus().failedCount, 0);
+});
+
 test('an account without a Frency World role is refused with a clear message', async () => {
   const cloud = await fakeSupabase({ profile: null });
   const s = shop(cloud.url);
