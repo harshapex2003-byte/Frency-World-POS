@@ -219,6 +219,26 @@ test('a bill number that already exists from another PC is skipped instead of bl
   assert.equal(s.stock('p1'), 46);
 });
 
+test('a quick item that is not in the inventory sells and syncs without touching stock', async () => {
+  const cloud = await fakeSupabase();
+  const s = shop(cloud.url);
+  s.product('p1', 'Pen', 50);
+  const admin = { id: String(s.db.prepare('SELECT id FROM users LIMIT 1').get()!.id), fullName: 'Owner', role: 'CASHIER' };
+  const sale = new BillingService(s.db).commitSale(admin as never, {
+    counterNumber: 'Counter 1', shiftId: null, customerId: null, customerNameSnapshot: null, customerPhoneSnapshot: null, customerAddressSnapshot: null,
+    lines: [{ lineId: 'q', itemType: 'PRODUCT', productId: null, serviceId: null, sku: 'QUICK', barcode: '', name: 'Umbrella', nameSi: '', qty: 2, unitPriceCents: 75000, costPriceCents: 50000, discountType: 'FIXED', discountValue: 0 }],
+    billDiscountType: 'PERCENT', billDiscountValue: 0, paymentMethod: 'CASH', payments: [{ method: 'CASH', amountCents: 150000 }], cashReceivedCents: 150000, generateInvoice: false,
+  });
+  assert.equal(sale.grandTotalCents, 150000);
+  assert.equal(sale.grossProfitCents, 50000);
+  await s.sync.signInCloudOwner('Admin', 'x');
+  await s.settle();
+  assert.deepEqual(cloud.failures, []);
+  assert.equal(cloud.data.get('sales_sync')!.length, 1);
+  assert.equal(cloud.data.get('products_sync')!.length, 1);
+  assert.equal(s.stock('p1'), 50);
+});
+
 test('an account without a Frency World role is refused with a clear message', async () => {
   const cloud = await fakeSupabase({ profile: null });
   const s = shop(cloud.url);

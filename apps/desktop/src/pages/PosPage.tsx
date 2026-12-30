@@ -81,6 +81,10 @@ export const PosPage: React.FC = () => {
   const [quickCustForm, setQuickCustForm] = useState({ name: '', phone: '', address: '', creditLimit: '25000' });
   const [showQuickCustAdd, setShowQuickCustAdd] = useState(false);
 
+  // Quick item: something sold once that is not in the inventory
+  const [quickItemOpen, setQuickItemOpen] = useState(false);
+  const [quickItem, setQuickItem] = useState({ name: '', price: '', qty: '1', cost: '', barcode: '' });
+
   const [discountModalOpen, setDiscountModalOpen] = useState(false);
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
   const [holdListOpen, setHoldListOpen] = useState(false);
@@ -258,6 +262,47 @@ export const PosPage: React.FC = () => {
       },
     ]);
   }, []);
+
+  const openQuickItem = useCallback((typed = '') => {
+    const text = typed.trim();
+    const isBarcode = /^\d{6,}$/.test(text);
+    setQuickItem({ name: isBarcode ? '' : text, price: '', qty: '1', cost: '', barcode: isBarcode ? text : '' });
+    setQuickItemOpen(true);
+  }, []);
+
+  const addQuickItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = quickItem.name.trim();
+    const unitPriceCents = toCents(quickItem.price || '0');
+    const costPriceCents = toCents(quickItem.cost || '0');
+    const qty = Number(quickItem.qty);
+    if (!name || !(unitPriceCents > 0) || !(qty > 0) || costPriceCents < 0) {
+      notify('warning', language === 'si' ? 'නම, මිල සහ ප්‍රමාණය නිවැරදිව දෙන්න.' : 'Enter a name, a price and a quantity.');
+      return;
+    }
+    // No productId: the sale is recorded without touching the inventory
+    setLines((prev) => [
+      ...prev,
+      {
+        lineId: `${Date.now()}-${Math.random()}`,
+        itemType: 'PRODUCT',
+        productId: null,
+        serviceId: null,
+        sku: 'QUICK',
+        barcode: quickItem.barcode,
+        name,
+        nameSi: '',
+        qty,
+        unitPriceCents,
+        costPriceCents,
+        discountType: 'FIXED',
+        discountValue: 0,
+      },
+    ]);
+    setQuickItemOpen(false);
+    setSearchTerm('');
+    setTimeout(() => barcodeInputRef.current?.focus(), 0);
+  };
 
   const handleBarcodeOrSearchEnter = async (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter' || !searchTerm.trim()) return;
@@ -485,6 +530,9 @@ export const PosPage: React.FC = () => {
       } else if (e.key === 'F6') {
         e.preventDefault();
         void openHoldModal();
+      } else if (e.key === 'F7') {
+        e.preventDefault();
+        openQuickItem();
       } else if (e.key === 'F8') {
         e.preventDefault();
         void handleCompleteSale();
@@ -500,11 +548,12 @@ export const PosPage: React.FC = () => {
         setDiscountModalOpen(false);
         setHoldListOpen(false);
         setApprovalModalOpen(null);
+        setQuickItemOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleHoldBill, openHoldModal, handleCompleteSale, clearBill, lines.length, lastCompletedSale]);
+  }, [handleHoldBill, openHoldModal, openQuickItem, handleCompleteSale, clearBill, lines.length, lastCompletedSale]);
 
   const filteredProducts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -589,6 +638,13 @@ export const PosPage: React.FC = () => {
                 Printing &amp; Services ({services.length})
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => openQuickItem(filteredProducts.length === 0 ? searchTerm : '')}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-3 py-2 text-xs font-bold text-white"
+            >
+              <Plus className="h-3.5 w-3.5" /> {language === 'si' ? 'ක්ෂණික අයිතමය (F7)' : 'Quick Item (F7)'}
+            </button>
           </div>
 
           {catalogTab === 'PRODUCTS' && (
@@ -623,6 +679,11 @@ export const PosPage: React.FC = () => {
                 <div className="h-full flex flex-col items-center justify-center text-slate-400 py-12">
                   <Search className="h-10 w-10 mb-2" />
                   <p className="text-sm font-medium">No products found.</p>
+                  {searchTerm.trim() && (
+                    <button type="button" onClick={() => openQuickItem(searchTerm)} className="mt-3 rounded-lg bg-[#16A34A] px-3 py-2 text-xs font-bold text-white">
+                      {language === 'si' ? 'ක්ෂණික අයිතමයක් ලෙස බිලට දාන්න' : 'Sell it as a quick item'}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5">
@@ -1036,6 +1097,36 @@ export const PosPage: React.FC = () => {
             ))}
           </div>
         </div>
+      </Modal>
+
+      {/* Quick Item Modal */}
+      <Modal open={quickItemOpen} title={language === 'si' ? 'ක්ෂණික අයිතමය (F7)' : 'Quick Item (F7)'} onClose={() => setQuickItemOpen(false)}>
+        <form onSubmit={addQuickItem} className="space-y-3 text-sm">
+          <p className="text-xs text-slate-500">
+            {language === 'si' ? 'මේ බිලට විතරයි. Stock එකට හෝ product list එකට එකතු වෙන්නේ නැහැ.' : 'For this bill only. It is not added to your products or stock.'}
+          </p>
+          <label className="block">
+            <span className="text-xs font-semibold text-slate-600">{language === 'si' ? 'අයිතමයේ නම' : 'Item name'}</span>
+            <input autoFocus required maxLength={120} value={quickItem.name} onChange={(e) => setQuickItem({ ...quickItem, name: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 font-medium" />
+          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600">{language === 'si' ? 'විකුණන මිල (LKR)' : 'Selling price (LKR)'}</span>
+              <input required type="number" min="0.01" max="10000000" step="0.01" value={quickItem.price} onChange={(e) => setQuickItem({ ...quickItem, price: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 font-bold tabular-nums" />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600">{language === 'si' ? 'ප්‍රමාණය' : 'Quantity'}</span>
+              <input required type="number" min="0.001" max="100000" step="any" value={quickItem.qty} onChange={(e) => setQuickItem({ ...quickItem, qty: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 font-bold tabular-nums" />
+            </label>
+          </div>
+          <label className="block">
+            <span className="text-xs font-semibold text-slate-600">{language === 'si' ? 'ගත්ත මිල (අවශ්‍ය නම්, ලාභය හරියට පෙන්වන්න)' : 'Cost price (optional, for correct profit)'}</span>
+            <input type="number" min="0" max="10000000" step="0.01" value={quickItem.cost} onChange={(e) => setQuickItem({ ...quickItem, cost: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 tabular-nums" />
+          </label>
+          <button type="submit" className="w-full rounded-lg bg-[#16A34A] py-2.5 font-bold text-white">
+            {language === 'si' ? 'බිලට දාන්න' : 'Add to bill'}
+          </button>
+        </form>
       </Modal>
 
       {/* Discount Modal */}
