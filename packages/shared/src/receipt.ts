@@ -124,8 +124,9 @@ export function renderThermalReceiptHtml(data: DocumentRenderData, paperSize: Pa
   @page { size: ${pageWidthMm}mm auto; margin: 0; }
   * { box-sizing: border-box; }
   body {
-    margin: 0 auto;
-    padding: 2.5mm ${is58 ? '2mm' : '3mm'};
+    /* Drivers start at the left edge of the printable area (72mm / 48mm), not of the paper: centring cut the right side. */
+    margin: 0;
+    padding: 2.5mm ${is58 ? '2mm' : '4mm'};
     width: ${contentWidthMm}mm;
     font-family: 'Inter', 'Noto Sans Sinhala', 'Segoe UI', Arial, sans-serif;
     font-size: ${baseFontPx}px;
@@ -170,10 +171,10 @@ export function renderThermalReceiptHtml(data: DocumentRenderData, paperSize: Pa
   }
   table.items-80 th.num, table.items-80 td.num { text-align: right; }
   table.items-80 td { padding: 3px 1px; vertical-align: top; border-bottom: 1px dotted #bbb; }
-  .col-item { width: 44%; }
-  .col-qty { width: 12%; }
-  .col-price { width: 21%; }
-  .col-amt { width: 23%; }
+  .col-item { width: 36%; }
+  .col-qty { width: 9%; }
+  .col-price { width: 26%; }
+  .col-amt { width: 29%; }
   .sum-row { display: flex; justify-content: space-between; margin: 1.5px 0; }
   .grand-total {
     display: flex;
@@ -419,7 +420,7 @@ export function renderCustomerPaymentThermalHtml(
 <html><head><meta charset="utf-8"/><title>${escapeHtml(payment.receiptNumber)}</title>
 <style>
   @page { size: ${pageWidthMm}mm auto; margin: 0; }
-  body { margin: 0 auto; padding: 3mm 2mm; width: ${contentWidthMm}mm; font-family: 'Inter','Noto Sans Sinhala',Arial,sans-serif; font-size: ${is58 ? 10 : 11}px; color: #000; }
+  body { box-sizing: border-box; margin: 0; padding: 3mm ${is58 ? '2mm' : '4mm'}; width: ${contentWidthMm}mm; font-family: 'Inter','Noto Sans Sinhala',Arial,sans-serif; font-size: ${is58 ? 10 : 11}px; color: #000; }
   .center { text-align: center; } .bold { font-weight: 700; }
   .div { border-top: 1px dashed #000; margin: 5px 0; }
   .row { display: flex; justify-content: space-between; margin: 2px 0; }
@@ -464,7 +465,7 @@ export function renderThermalDailySummaryHtml(
 <html><head><meta charset="utf-8"/><title>Daily Summary</title>
 <style>
   @page { size: ${pageWidthMm}mm auto; margin: 0; }
-  body { margin: 0 auto; padding: 3mm 2mm; width: ${contentWidthMm}mm; font-family: 'Inter','Noto Sans Sinhala',Arial,sans-serif; font-size: ${is58 ? 10 : 11}px; color: #000; }
+  body { box-sizing: border-box; margin: 0; padding: 3mm ${is58 ? '2mm' : '4mm'}; width: ${contentWidthMm}mm; font-family: 'Inter','Noto Sans Sinhala',Arial,sans-serif; font-size: ${is58 ? 10 : 11}px; color: #000; }
   .center { text-align: center; } .bold { font-weight: 700; }
   .div { border-top: 1px dashed #000; margin: 5px 0; }
   .row { display: flex; justify-content: space-between; margin: 2px 0; }
