@@ -195,6 +195,16 @@ test('a cloud that was emptied is filled again on the next sign-in, and a health
   assert.equal(s.sync.getStatus().pendingCount + s.sync.getStatus().failedCount, 0);
 });
 
+test('the first upload keeps product photos', async () => {
+  const cloud = await fakeSupabase();
+  const s = shop(cloud.url);
+  s.product('p1', 'Pen', 5);
+  s.db.prepare("UPDATE products SET thumbnail_hash = 'h1', thumbnail_url = 'http://img/h1.webp' WHERE id = 'p1'").run();
+  await s.sync.signInCloudOwner('Gihan', 'x');
+  await s.settle();
+  assert.equal(cloud.data.get('products_sync')!.find((r) => r.id === 'p1')!.thumbnail_url, 'http://img/h1.webp');
+});
+
 test('an account without a Frency World role is refused with a clear message', async () => {
   const cloud = await fakeSupabase({ profile: null });
   const s = shop(cloud.url);

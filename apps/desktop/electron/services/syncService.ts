@@ -1601,10 +1601,14 @@ export class SyncService {
         break;
       case 'PRODUCT': {
         const pid = String(payload.id);
-        let thumbnailHash = payload.thumbnailHash ? String(payload.thumbnailHash) : null;
-        let thumbnailUrl = payload.thumbnailUrl ? String(payload.thumbnailUrl) : null;
-        if (payload.thumbnailDataUrl && typeof payload.thumbnailDataUrl === 'string') {
-          const uploaded = await this.uploadThumbnailIfNeeded(url, anonKey, payload.thumbnailDataUrl, thumbnailHash);
+        // Backfill and conflict payloads carry no photo fields: take them from the product so its photo is not cleared.
+        const photo = payload.thumbnailHash === undefined
+          ? this.db.prepare('SELECT thumbnail_data_url AS d, thumbnail_hash AS h, thumbnail_url AS u FROM products WHERE id = ?').get(pid)
+          : { d: payload.thumbnailDataUrl, h: payload.thumbnailHash, u: payload.thumbnailUrl };
+        let thumbnailHash = photo?.h ? String(photo.h) : null;
+        let thumbnailUrl = photo?.u ? String(photo.u) : null;
+        if (photo?.d && typeof photo.d === 'string') {
+          const uploaded = await this.uploadThumbnailIfNeeded(url, anonKey, photo.d, thumbnailHash);
           if (uploaded) {
             thumbnailHash = uploaded.hash;
             thumbnailUrl = uploaded.publicUrl;
